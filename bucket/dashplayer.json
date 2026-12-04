@@ -37,7 +37,8 @@
             "$release = $releases | Where-Object { -not $_.draft -and -not $_.prerelease -and $_.assets.name -contains \"DashPlayer-$($_.tag_name -replace '^v', '').Setup.exe\" } | Select-Object -First 1",
             "if (-not $release) { return }",
             "Write-Output ($release.tag_name -replace '^v', '')"
-        ]
+        ],
+        "regex": "([\\d.]+)"
     },
     "autoupdate": {
         "architecture": {
