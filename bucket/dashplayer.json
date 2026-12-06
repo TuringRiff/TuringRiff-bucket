@@ -1,12 +1,12 @@
 {
-    "version": "6.26.0",
+    "version": "6.27.0",
     "description": "Video player tailored for English learners",
     "homepage": "https://github.com/solidSpoon/DashPlayer",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/solidSpoon/DashPlayer/releases/download/v6.26.0/DashPlayer-6.26.0.Setup.exe",
-            "hash": "d732f208a4ee5a1e1d4a813d180815bccf79400e185e3a3a69a48ad1b323c525"
+            "url": "https://github.com/solidSpoon/DashPlayer/releases/download/v6.27.0/DashPlayer-6.27.0.Setup.exe",
+            "hash": "7eb15e3760506068c1a0a32a91f0f35f14235cceffaf5a85027538b4477130aa"
         }
     },
     "installer": {
