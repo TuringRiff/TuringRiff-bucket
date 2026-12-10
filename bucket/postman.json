@@ -1,5 +1,5 @@
 {
-    "version": "12.40.2",
+    "version": "12.40.3",
     "description": "Complete API development environment.",
     "homepage": "https://www.getpostman.com/",
     "license": {
@@ -8,8 +8,8 @@
     },
     "architecture": {
         "64bit": {
-            "url": "https://dl.pstmn.io/download/12.40.2/Postman%20v12.40.2%20(x64).exe#/dl.7z",
-            "hash": "sha1:5e39adf8e11a27e9e8dcec1c626a152dc3244d63"
+            "url": "https://dl.pstmn.io/download/12.40.3/Postman%20v12.40.3%20(x64).exe#/dl.7z",
+            "hash": "sha1:25c272f01456a7b425d97ef38b4cb33144b9407d"
         }
     },
     "installer": {
