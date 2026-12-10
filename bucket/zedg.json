@@ -1,17 +1,17 @@
 {
     "##": "Upstream moved from x6nux/zed-globalization to the x6nux-oss org, and the old owner now 404s, so homepage, checkver and every URL use the new owner. autoupdate.hash.regex must keep $version unescaped: Scoop substitutes it with [Regex]::Escape(version), so a backslash written before it turns the version into a regex backreference that never matches and every update falls back to downloading the whole ~130 MB zip just to compute the hash.",
-    "version": "1.31.0",
+    "version": "1.32.0",
     "description": "Zed Editor (Localized / 汉化版)",
     "homepage": "https://github.com/x6nux-oss/zed-globalization",
     "license": "GPL-3.0-only",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/x6nux-oss/zed-globalization/releases/download/v1.31.0/zedg-zh-cn-windows-x86_64-v1.31.0.zip",
-            "hash": "5bc9512340965511a8de82bd09ff0908f788a3f29a286eebcf00a9aea57532c3"
+            "url": "https://github.com/x6nux-oss/zed-globalization/releases/download/v1.32.0/zedg-zh-cn-windows-x86_64-v1.32.0.zip",
+            "hash": "0b2093ef330bc206702a0f98f53159511ebbfe531cc633f5bebe520ee324093c"
         },
         "arm64": {
-            "url": "https://github.com/x6nux-oss/zed-globalization/releases/download/v1.31.0/zedg-zh-cn-windows-aarch64-v1.31.0.zip",
-            "hash": "fcbc56c9488b6ff8b1a18b2f0dd2181ae29c847c877c8d8fb1b9f74c599a179d"
+            "url": "https://github.com/x6nux-oss/zed-globalization/releases/download/v1.32.0/zedg-zh-cn-windows-aarch64-v1.32.0.zip",
+            "hash": "3cd97c829d0ab2a315bc576761af89ec680e6863e202ee4296fa1d1ea9ef325a"
         }
     },
     "pre_install": [
