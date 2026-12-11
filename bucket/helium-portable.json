@@ -1,5 +1,5 @@
 {
-    "version": "0.22.7.1",
+    "version": "0.23.1.1",
     "description": "Portable build of Helium, a privacy-focused Chromium fork, bundled with the Chrome++ portability layer",
     "homepage": "https://github.com/TuringRiff/Helium_Portable",
     "license": "GPL-3.0-only",
@@ -12,8 +12,8 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/TuringRiff/Helium_Portable/releases/download/v0.22.7.1/Helium_0.22.7.1.7z",
-            "hash": "660f482800b3cde9d653686b7a5746e77f129ed29e9171ab13223220328e607f"
+            "url": "https://github.com/TuringRiff/Helium_Portable/releases/download/v0.23.1.1/Helium_0.23.1.1.7z",
+            "hash": "e3b8662fdf56082ffd6f67cf3e018ebb8adf3cbd988452d8f0c5ab193511b0bd"
         }
     },
     "pre_install": [
