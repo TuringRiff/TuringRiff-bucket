@@ -59,9 +59,8 @@
         "Notepad4 DarkTheme.ini"
     ],
     "checkver": {
-        "url": "https://api.github.com/repos/zufuliu/notepad4/releases/latest",
-        "jsonpath": "$.tag_name",
-        "regex": "^v([\\d.]+r\\d+)$"
+        "github": "https://github.com/zufuliu/notepad4",
+        "regex": "(?:^|/)v([\\d.]+r\\d+)"
     },
     "autoupdate": {
         "architecture": {
