@@ -38,10 +38,7 @@
         "settings.json",
         "Winapp3.ini"
     ],
-    "checkver": {
-        "url": "https://api.github.com/repos/builtbybel/FluentCleaner/releases?per_page=100",
-        "regex": "https://github\\.com/builtbybel/FluentCleaner/releases/download/(?<version>[\\d.]+)/FluentCleaner-Classic-net48\\.zip"
-    },
+    "checkver": "github",
     "autoupdate": {
         "architecture": {
             "64bit": {
