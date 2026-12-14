@@ -11,9 +11,18 @@
     },
     "extract_dir": "Bili23-Downloader",
     "pre_install": [
-        "if (!(Test-Path \"$persist_dir\\config.json\") -or !(Get-Item \"$persist_dir\\config.json\").Length) {",
-        "    New-Item \"$persist_dir\\config.json\" -ItemType File -Force -ErrorAction SilentlyContinue | Out-Null",
-        "    Set-Content -Path \"$persist_dir\\config.json\" -Value '{\"misc\":{\"check_update_when_lauch\":false}}'",
+        "$persisted = Join-Path $persist_dir 'config.json'",
+        "$target = Join-Path $dir 'config.json'",
+        "if ((Test-Path -LiteralPath $persisted -PathType Container) -and -not (Get-ChildItem -LiteralPath $persisted -Force | Select-Object -First 1)) {",
+        "    Remove-Item -LiteralPath $persisted -Force",
+        "}",
+        "if (-not (Test-Path -LiteralPath $persisted -PathType Container)) {",
+        "    if ((Test-Path -LiteralPath $persisted -PathType Leaf) -and (Get-Item -LiteralPath $persisted).Length -eq 0) {",
+        "        Remove-Item -LiteralPath $persisted -Force",
+        "    }",
+        "    if (-not (Test-Path -LiteralPath $persisted -PathType Leaf) -and (-not (Test-Path -LiteralPath $target -PathType Leaf) -or (Get-Item -LiteralPath $target).Length -eq 0)) {",
+        "        [System.IO.File]::WriteAllText($target, '{\"misc\":{\"check_update_when_lauch\":false}}', [System.Text.UTF8Encoding]::new($false))",
+        "    }",
         "}"
     ],
     "shortcuts": [
