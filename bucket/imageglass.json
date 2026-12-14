@@ -20,8 +20,18 @@
         }
     },
     "pre_install": [
-        "if (!(Test-Path \"$persist_dir\\igconfig.json\")) {",
-        "    [System.IO.File]::WriteAllText(\"$dir\\igconfig.json\", '{\"AutoUpdate\":\"0\"}')",
+        "$persisted = Join-Path $persist_dir 'igconfig.json'",
+        "$target = Join-Path $dir 'igconfig.json'",
+        "if ((Test-Path -LiteralPath $persisted -PathType Container) -and -not (Get-ChildItem -LiteralPath $persisted -Force | Select-Object -First 1)) {",
+        "    Remove-Item -LiteralPath $persisted -Force",
+        "}",
+        "if (-not (Test-Path -LiteralPath $persisted -PathType Container)) {",
+        "    if ((Test-Path -LiteralPath $persisted -PathType Leaf) -and (Get-Item -LiteralPath $persisted).Length -eq 0) {",
+        "        Remove-Item -LiteralPath $persisted -Force",
+        "    }",
+        "    if (-not (Test-Path -LiteralPath $persisted -PathType Leaf) -and (-not (Test-Path -LiteralPath $target -PathType Leaf) -or (Get-Item -LiteralPath $target).Length -eq 0)) {",
+        "        [System.IO.File]::WriteAllText($target, '{\"AutoUpdate\":\"0\"}', [System.Text.UTF8Encoding]::new($false))",
+        "    }",
         "}"
     ],
     "post_install": [
