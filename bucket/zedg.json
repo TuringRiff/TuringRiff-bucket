@@ -45,9 +45,7 @@
         "Remove-Junction \"$env:APPDATA\\Zed\"",
         "Remove-Junction \"$env:LOCALAPPDATA\\Zed\""
     ],
-    "checkver": {
-        "github": "https://github.com/x6nux-oss/zed-globalization"
-    },
+    "checkver": "github",
     "autoupdate": {
         "architecture": {
             "64bit": {
