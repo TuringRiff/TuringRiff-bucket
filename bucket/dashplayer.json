@@ -33,7 +33,7 @@
             "$headers = @{ 'User-Agent' = 'Scoop' }",
             "$token = if (Get-Command Get-GitHubToken -ErrorAction SilentlyContinue) { Get-GitHubToken }",
             "if ($token) { $headers['Authorization'] = \"Bearer $token\" }",
-            "$releases = Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/solidSpoon/DashPlayer/releases?per_page=100'",
+            "$releases = try { Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/solidSpoon/DashPlayer/releases?per_page=100' } catch { return }",
             "$release = $releases | Where-Object { -not $_.draft -and -not $_.prerelease -and $_.assets.name -contains \"DashPlayer-$($_.tag_name -replace '^v', '').Setup.exe\" } | Select-Object -First 1",
             "if (-not $release) { return }",
             "Write-Output ($release.tag_name -replace '^v', '')"
