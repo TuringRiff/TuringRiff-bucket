@@ -1,10 +1,10 @@
 {
-    "version": "3.6.6.0",
+    "version": "3.7.4.8",
     "description": "All-in-one screenshot tool with annotation, pinning, OCR and recording features",
     "homepage": "https://pixpinapp.com/",
     "license": "Freeware",
-    "url": "https://download.pixpinapp.com/PixPin_win_3.6.6.0.zip",
-    "hash": "cc49fbdd8e8d2cd98aeba5e749f2f9828517ecd06d201ca5ce1d4e2efd9ecc8e",
+    "url": "https://download.pixpinapp.com/PixPin_win_3.7.4.8.zip",
+    "hash": "8b7dc241811cc79013dc0802571fc016b8a151c81a90c7990a3cf2696344a67a",
     "extract_dir": "PixPin",
     "pre_install": [
         "$config = \"$persist_dir\\Config\\PixPinConfig.json\"",
