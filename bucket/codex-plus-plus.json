@@ -32,6 +32,10 @@
             "64bit": {
                 "url": "https://github.com/BigPizzaV3/CodexPlusPlus/releases/download/v$version/CodexPlusPlus-$version-windows-x64.zip"
             }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt",
+            "regex": "(?m)^$sha256[ \\t]+$basename\\r?$"
         }
     }
 }
