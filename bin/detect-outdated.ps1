@@ -10,7 +10,10 @@
     Bucket directory (default: ../bucket).
 
 .PARAMETER SummaryPath
-    Markdown report path (default: ../outdated-summary.md).
+    Markdown report path (default: outdated-summary.md in $env:TEMP).
+    The default deliberately avoids the repository root: a local run must not
+    leave an untracked, soon-stale report next to the manifests. CI always
+    passes -SummaryPath explicitly, so it still writes into the workspace.
 
 .PARAMETER FailOnOutdated
     Exit 1 when drift or errors are found.
@@ -22,11 +25,16 @@
     different faults: outdated means checkver worked but autoupdate did not land,
     while errors means the app could not be checked at all.
 #>
+#Requires -Version 5.1
+
 param(
-    [ValidateScript({ Test-Path $_ -PathType Container })]
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
     [String] $Dir = (Join-Path $PSScriptRoot '..\bucket'),
 
-    [String] $SummaryPath = (Join-Path $PSScriptRoot '..\outdated-summary.md'),
+    # Defaults to the temp directory, not the repo root: matches checkver-health.ps1
+    # so a local run does not leave an untracked report next to the manifests.
+    # CI passes -SummaryPath explicitly and is unaffected.
+    [String] $SummaryPath = (Join-Path ([System.IO.Path]::GetTempPath()) 'outdated-summary.md'),
 
     [Switch] $FailOnOutdated
 )
@@ -35,86 +43,23 @@ param(
 # config properties (e.g. root_path). Under StrictMode that becomes a terminating error.
 $ErrorActionPreference = 'Stop'
 
-$Dir = (Resolve-Path $Dir).Path
+$Dir = (Resolve-Path -LiteralPath $Dir).Path
 . (Join-Path $PSScriptRoot '_forward-dir.ps1')
-$env:SCOOP_HOME = Get-ScoopHome
-if (-not $env:SCOOP_HOME) {
-    throw "Scoop is not available. Install Scoop or set SCOOP_HOME / SCOOP (and ensure apps\scoop\current\exists)."
-}
-
-# Ensure Scoop shims + home are visible to nested scripts
-if (-not $env:SCOOP) {
-    $env:SCOOP = Split-Path (Split-Path $env:SCOOP_HOME -Parent) -Parent
-}
-$shim = Join-Path $env:SCOOP 'shims'
-if ((Test-Path $shim) -and ($env:Path -notlike "*$shim*")) {
-    $env:Path = "$shim;$env:Path"
-}
-
-$checkver = Join-Path $env:SCOOP_HOME 'bin\checkver.ps1'
-if (-not (Test-Path $checkver)) {
-    throw "checkver.ps1 not found at $checkver"
-}
-
-if (-not $env:SCOOP_GH_TOKEN -and $env:GITHUB_TOKEN) {
-    $env:SCOOP_GH_TOKEN = $env:GITHUB_TOKEN
-}
+$null = Initialize-ScoopEnvironment
 
 Write-Host "Running checkver -SkipUpdated on $Dir" -ForegroundColor Cyan
 Write-Host "SCOOP=$env:SCOOP SCOOP_HOME=$env:SCOOP_HOME" -ForegroundColor DarkGray
 
-# checkver is noisy and uses non-terminating patterns; never inherit Stop into Scoop
-$prevEap = $ErrorActionPreference
-$ErrorActionPreference = 'Continue'
-Set-StrictMode -Off
-
-# checkver prints via Write-Host in fragments (e.g. "$name: " and the version are
-# separate calls). Start-Transcript turns each fragment into its own transcript
-# line, which breaks line-based parsing below. Capture the information stream and
-# reconstruct the real console lines from the fragments.
-$captured = @(& $checkver -Dir $Dir -SkipUpdated 6>&1 | ForEach-Object { "$_" })
-$ErrorActionPreference = $prevEap
-
-$logLines = ConvertTo-CheckverLines -Fragments $captured
+$logLines = @(Invoke-ScoopCheckver -BucketDir $Dir -SkipUpdated)
 $logText = $logLines -join "`r`n"
-if (-not $logText) { $logText = '' }
 
 Write-Host '----- checkver output -----' -ForegroundColor DarkGray
 Write-Host $logText
 Write-Host '----- end checkver output -----' -ForegroundColor DarkGray
 
-$outdated = [System.Collections.Generic.List[object]]::new()
-$errors = [System.Collections.Generic.List[string]]::new()
-
-foreach ($line in $logLines) {
-    $trim = $line.Trim()
-    if (-not $trim) { continue }
-
-    # app: 3.7.17 (scoop version is 3.7.13) autoupdate available
-    if ($trim -match '^(?<app>[\w][\w.-]*):\s+(?<remote>\S+)\s+\(scoop version is\s+(?<local>.+?)\)') {
-        $outdated.Add([pscustomobject]@{
-                App             = $Matches.app
-                ManifestVersion = $Matches.local.Trim()
-                DetectedVersion = $Matches.remote.Trim()
-            }) | Out-Null
-        continue
-    }
-
-    if ($trim -match 'Could not update\s+(?<app>[\w][\w.-]*)') {
-        $errors.Add($trim) | Out-Null
-        continue
-    }
-
-    # Any remaining per-app line is a checkver failure. Skip plain
-    # "app: version" lines in case the script is run without -SkipUpdated.
-    if ($trim -match '^(?<app>[\w*][\w.-]*):\s+(?<msg>.+)$') {
-        if ($trim -match '^[\w*][\w.-]*:\s+\S+$') { continue }
-        $errors.Add($trim) | Out-Null
-    }
-}
-
-$outdated = @($outdated | Sort-Object App -Unique)
-$errors = @($errors | Select-Object -Unique)
+$parsed = ConvertFrom-CheckverLines -Lines $logLines
+$outdated = @($parsed.Outdated)
+$errors = @($parsed.Errors)
 
 $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine('## Manifest drift report')
@@ -172,34 +117,30 @@ if ($outdated.Count -eq 0 -and $errors.Count -eq 0) {
 }
 
 $summary = $sb.ToString()
-$summaryDir = Split-Path -Parent $SummaryPath
-if ($summaryDir -and -not (Test-Path $summaryDir)) {
-    New-Item -ItemType Directory -Path $summaryDir -Force | Out-Null
-}
-Set-Content -Path $SummaryPath -Value $summary -Encoding utf8
+Write-Utf8NoBom -Path $SummaryPath -Content $summary
 Write-Host "Wrote summary: $SummaryPath" -ForegroundColor Green
 Write-Host $summary
 
 $hasOutdated = $outdated.Count -gt 0
 $hasErrors = $errors.Count -gt 0
 
-if ($env:GITHUB_OUTPUT) {
-    # has_outdated and has_errors stay separate on purpose. They are different
-    # faults: an outdated app needs an autoupdate fix, an erroring app needs its
-    # checkver fixed. A consumer that only looks at has_drift cannot tell them
-    # apart and ends up reporting every checkver error as an "autoupdate
-    # soft-fail", which points the maintainer at the wrong field.
-    # has_drift keeps its original meaning (either kind present) for callers
-    # outside this repository.
-    "has_outdated=$($hasOutdated.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-    "has_errors=$($hasErrors.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-    "outdated_count=$($outdated.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-    "error_count=$($errors.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-    "has_drift=$((($hasOutdated -or $hasErrors)).ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-}
+# has_outdated and has_errors stay separate on purpose. They are different
+# faults: an outdated app needs an autoupdate fix, an erroring app needs its
+# checkver fixed. A consumer that only looks at has_drift cannot tell them
+# apart and ends up reporting every checkver error as an "autoupdate
+# soft-fail", which points the maintainer at the wrong field.
+# has_drift keeps its original meaning (either kind present) for callers
+# outside this repository.
+Write-GitHubOutput -Values ([ordered]@{
+        has_outdated   = $hasOutdated
+        has_errors     = $hasErrors
+        outdated_count = $outdated.Count
+        error_count    = $errors.Count
+        has_drift      = ($hasOutdated -or $hasErrors)
+    })
 
 if ($env:GITHUB_STEP_SUMMARY) {
-    Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $summary -Encoding utf8
+    Write-Utf8NoBom -Path $env:GITHUB_STEP_SUMMARY -Content $summary -Append
 }
 
 if ($FailOnOutdated -and ($hasOutdated -or $hasErrors)) {

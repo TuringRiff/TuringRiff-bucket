@@ -69,13 +69,16 @@ jobs:
             }
 
       - name: Report checkver failure
-        if: failure() && steps.health.outcome == 'failure'
+        if: failure()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          HEALTH_OUTCOME: ${{ steps.health.outcome }}
         with:
           script: |
             const fs = require('fs');
             const label = 'checkver-failure';
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const healthFailed = process.env.HEALTH_OUTCOME === 'failure';
 
             let summary = '_No summary file produced._\n';
             try {
@@ -109,8 +112,12 @@ jobs:
               labels: label
             });
 
+            const intro = healthFailed
+              ? 'Checkver health check failed: one or more manifests cannot be checked, or download URLs failed.'
+              : 'Checkver health workflow failed before completing the health check (e.g. Scoop setup or checkout failure).';
+
             const body = [
-              'Checkver health check failed: one or more manifests cannot be checked, or updates are not landing.',
+              intro,
               '',
               summary,
               '',
@@ -118,7 +125,7 @@ jobs:
               '',
               '### Fix locally',
               '```powershell',
-              '.\\bin\\checkver.ps1 <app>',
+              '.\\bin\\checkver-health.ps1 -IgnoreDrift',
               '```'
             ].join('\n');
 

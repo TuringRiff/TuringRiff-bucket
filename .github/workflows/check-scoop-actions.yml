@@ -27,6 +27,10 @@ jobs:
         shell: bash
         run: |
           latest="$(git ls-remote https://github.com/ScoopInstaller/GithubActions.git HEAD | cut -f1)"
+          if ! [[ "$latest" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Failed to resolve upstream HEAD SHA for ScoopInstaller/GithubActions (got: '$latest')"
+            exit 1
+          fi
           pins="$(grep -rhoE 'ScoopInstaller/GithubActions@[0-9a-f]{40}' .github/workflows | sed -E 's/.*@//' | sort -u)"
           stale="false"
           if [ -z "$pins" ]; then

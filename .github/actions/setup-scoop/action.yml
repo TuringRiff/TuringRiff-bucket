@@ -48,17 +48,22 @@ runs:
         $scoopHome = Join-Path $scoopRoot 'apps\scoop\current'
         $shims = Join-Path $scoopRoot 'shims'
 
-        if (-not (Test-Path (Join-Path $scoopHome 'bin\checkver.ps1'))) {
+        if (-not (Test-Path -LiteralPath (Join-Path $scoopHome 'bin\checkver.ps1'))) {
           Write-Host 'Scoop not found in cache; installing...'
-          Invoke-RestMethod get.scoop.sh -OutFile install.ps1
-          # Non-interactive CI install; -RunAsAdmin is required by the installer on GHA runners
-          .\install.ps1 -RunAsAdmin
+          $installerPath = Join-Path $env:RUNNER_TEMP 'install-scoop.ps1'
+          try {
+            Invoke-RestMethod 'https://get.scoop.sh' -OutFile $installerPath
+            # Non-interactive CI install; -RunAsAdmin is required by the installer on GHA runners
+            & $installerPath -RunAsAdmin
+          } finally {
+            Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+          }
           $installed = 'true'
 
           $scoopRoot = if ($env:SCOOP) { $env:SCOOP } else { Join-Path $env:USERPROFILE 'scoop' }
-          if (-not (Test-Path $scoopRoot)) {
+          if (-not (Test-Path -LiteralPath $scoopRoot)) {
             $candidate = Join-Path $env:USERPROFILE 'SCOOP'
-            if (Test-Path $candidate) { $scoopRoot = $candidate }
+            if (Test-Path -LiteralPath $candidate) { $scoopRoot = $candidate }
           }
           $scoopHome = Join-Path $scoopRoot 'apps\scoop\current'
           $shims = Join-Path $scoopRoot 'shims'

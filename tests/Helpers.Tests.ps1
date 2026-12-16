@@ -5,6 +5,7 @@ BeforeAll {
     . (Join-Path $script:RepoRoot 'scripts\utils.ps1')
     . (Join-Path $script:RepoRoot 'bin\_forward-dir.ps1')
     . (Join-Path $script:RepoRoot 'bin\lint.ps1')
+    . (Join-Path $script:RepoRoot 'bin\checkver-health.ps1')
 }
 
 Describe 'scripts/utils.ps1' {
@@ -150,6 +151,17 @@ Describe 'scripts/utils.ps1' {
 }
 
 Describe 'bin/_forward-dir.ps1' {
+    BeforeEach {
+        $script:ForwardRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("scoop_forward_test_" + [guid]::NewGuid().ToString('N'))
+        New-Item -Path $script:ForwardRoot -ItemType Directory -Force | Out-Null
+    }
+
+    AfterEach {
+        if (Test-Path -LiteralPath $script:ForwardRoot) {
+            Remove-Item -LiteralPath $script:ForwardRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     Context 'ConvertTo-CheckverLines' {
         It 'reconstructs fragmented Write-Host output without splitting URLs or dropping embedded newlines' {
             $fragments = @(
@@ -168,6 +180,96 @@ Describe 'bin/_forward-dir.ps1' {
             $lines[0] | Should -Be 'app1: 1.2.3'
             $lines[1] | Should -Be 'app2: ERROR https://example.com/file.zipURL is not valid'
             $lines[2] | Should -Be 'app3: 2.0.0 (scoop version is 1.0.0) autoupdate available'
+        }
+    }
+
+    Context 'ConvertFrom-CheckverLines' {
+        It 'classifies ok, outdated, Could not update, and checkver error lines accurately' {
+            $lines = @(
+                'ok-app: 1.0.0',
+                'drift-app: 2.0.0 (scoop version is 1.5.0) autoupdate available',
+                'Could not update broken-update',
+                'err-app: ERROR https://example.com/404 Not Found'
+            )
+
+            $parsed = ConvertFrom-CheckverLines -Lines $lines
+
+            $parsed.Reported.Contains('ok-app') | Should -BeTrue
+            $parsed.Reported.Contains('drift-app') | Should -BeTrue
+            $parsed.Reported.Contains('broken-update') | Should -BeTrue
+            $parsed.Reported.Contains('err-app') | Should -BeTrue
+            $parsed.Outdated.Count | Should -Be 1
+            $parsed.Outdated[0].App | Should -Be 'drift-app'
+            $parsed.Outdated[0].ManifestVersion | Should -Be '1.5.0'
+            $parsed.Outdated[0].DetectedVersion | Should -Be '2.0.0'
+            $parsed.Errors.Count | Should -Be 2
+            ($parsed.Errors -join "`n") | Should -Match 'Could not update broken-update'
+            ($parsed.Errors -join "`n") | Should -Match 'err-app: ERROR'
+        }
+    }
+
+    Context 'Write-Utf8NoBom and Write-GitHubOutput' {
+        It 'writes UTF-8 without BOM and formats lowercase booleans with LF endings for GITHUB_OUTPUT' {
+            $outFile = Join-Path $script:ForwardRoot 'nested\github_output.txt'
+
+            Write-GitHubOutput -OutputPath $outFile -Values ([ordered]@{
+                    has_errors  = $false
+                    has_drift   = $true
+                    drift_count = 3
+                })
+
+            $bytes = [System.IO.File]::ReadAllBytes($outFile)
+            ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) | Should -BeFalse
+            $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+            $text | Should -Be "has_errors=false`nhas_drift=true`ndrift_count=3`n"
+        }
+    }
+
+    Context 'Initialize-ScoopEnvironment' {
+        It 'forwards GITHUB_TOKEN to SCOOP_GH_TOKEN and prepends shims to PATH once' {
+            $fakeRoot = Join-Path $script:ForwardRoot 'scoop'
+            $fakeHome = Join-Path $fakeRoot 'apps\scoop\current'
+            $fakeShims = Join-Path $fakeRoot 'shims'
+            New-Item -Path (Join-Path $fakeHome 'bin'), $fakeShims -ItemType Directory -Force | Out-Null
+            Write-Utf8NoBom -Path (Join-Path $fakeHome 'bin\checkver.ps1') -Content '# stub'
+
+            $savedHome = $env:SCOOP_HOME
+            $savedScoop = $env:SCOOP
+            $savedPath = $env:Path
+            $savedGh = $env:GITHUB_TOKEN
+            $savedScoopGh = $env:SCOOP_GH_TOKEN
+            $sampleGh = 'sample-gh-' + [guid]::NewGuid().ToString('N')
+            try {
+                $env:SCOOP_HOME = $fakeHome
+                $env:SCOOP = $null
+                $env:GITHUB_TOKEN = $sampleGh
+                $env:SCOOP_GH_TOKEN = $null
+
+                $resolved = Initialize-ScoopEnvironment
+
+                $resolved | Should -Be $fakeHome
+                $env:SCOOP | Should -Be $fakeRoot
+                $env:SCOOP_GH_TOKEN | Should -Be $sampleGh
+                ($env:Path -split ';')[0] | Should -Be $fakeShims
+            } finally {
+                $env:SCOOP_HOME = $savedHome
+                $env:SCOOP = $savedScoop
+                $env:Path = $savedPath
+                $env:GITHUB_TOKEN = $savedGh
+                $env:SCOOP_GH_TOKEN = $savedScoopGh
+            }
+        }
+    }
+}
+
+Describe 'bin/checkver-health.ps1' {
+    Context 'Expand-AutoupdateTemplate' {
+        It 'expands $version including Scoop underscore-delimited filenames and skips non-version placeholders' {
+            $t1 = 'https://example.com/v$version/App_$version_x64-setup.exe#/dl.7z'
+            Expand-AutoupdateTemplate -Template $t1 -Version '1.2.3' | Should -Be 'https://example.com/v1.2.3/App_1.2.3_x64-setup.exe#/dl.7z'
+
+            $t2 = 'https://example.com/$version/$matchAsset'
+            Expand-AutoupdateTemplate -Template $t2 -Version '1.2.3' | Should -BeNullOrEmpty
         }
     }
 }

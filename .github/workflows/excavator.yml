@@ -84,7 +84,13 @@ jobs:
               labels: label
             });
             if (issues.length > 0) {
-              console.log('An open excavator failure issue already exists, skipping...');
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issues[0].number,
+                body: `The Excavator workflow encountered an error while scanning or updating manifests.\n\nPlease check the [Actions Log](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}) for details.`
+              });
+              console.log(`Updated existing excavator-failure issue #${issues[0].number}`);
               return;
             }
             await github.rest.issues.create({
@@ -120,11 +126,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SCOOP_GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          Write-Host "SCOOP=$env:SCOOP SCOOP_HOME=$env:SCOOP_HOME"
-          if (-not $env:SCOOP_HOME) {
-            $env:SCOOP = Join-Path $env:USERPROFILE 'scoop'
-            $env:SCOOP_HOME = Join-Path $env:SCOOP 'apps\scoop\current'
-          }
           .\bin\detect-outdated.ps1 -Dir .\bucket -SummaryPath .\outdated-summary.md
 
       - name: Upload drift summary
@@ -291,14 +292,15 @@ jobs:
       # closes every excavator-failure issue on success, so sharing the label made
       # a persistently broken detect step churn a brand-new issue every run.
       - name: Manage detect-failure issues
-        if: always() && steps.detect.outcome != 'skipped'
+        if: always() && (steps.detect.outcome == 'success' || steps.detect.outcome == 'failure' || failure())
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           DETECT_OUTCOME: ${{ steps.detect.outcome }}
         with:
           script: |
             const label = 'detect-failure';
-            const failed = process.env.DETECT_OUTCOME === 'failure';
+            const succeeded = process.env.DETECT_OUTCOME === 'success';
+            const failed = !succeeded;
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
 
             try {

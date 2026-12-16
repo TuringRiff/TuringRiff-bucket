@@ -14,8 +14,7 @@ if ($args.Count -gt 0) {
 }
 
 . "$PSScriptRoot\_forward-dir.ps1"
-$env:SCOOP_HOME = Get-ScoopHome
-if (-not $env:SCOOP_HOME) { throw 'Scoop is not available. Install Scoop or set SCOOP_HOME.' }
+$null = Initialize-ScoopEnvironment
 
 $params = @{}
 $PSBoundParameters.GetEnumerator() | ForEach-Object { $params[$_.Key] = $_.Value }
