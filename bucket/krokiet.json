@@ -3,19 +3,36 @@
     "description": "Krokiet is the Slint frontend for Czkawka, helping you remove unnecessary files from your computer.",
     "homepage": "https://github.com/qarmin/czkawka",
     "license": "MIT",
+    "notes": [
+        "Settings and cache are persisted under '$persist_dir\\Roaming' and '$persist_dir\\Local' (linked from '%APPDATA%\\Qarmin\\Krokiet' and '%LOCALAPPDATA%\\Qarmin\\Czkawka') and removed by 'scoop uninstall -p krokiet'."
+    ],
     "architecture": {
         "64bit": {
             "url": "https://github.com/qarmin/czkawka/releases/download/12.0.2/windows_krokiet_on_windows_skia_opengl.exe#/krokiet.exe",
             "hash": "102d97dd4bd8ffe798136c45137a4986f0e31f355a593fc64dcfd415e705554f"
         }
     },
+    "pre_install": [
+        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+        "New-PersistDirectory \"$env:APPDATA\\Qarmin\\Krokiet\" \"$persist_dir\\Roaming\" -Migrate",
+        "New-PersistDirectory \"$env:LOCALAPPDATA\\Qarmin\\Czkawka\" \"$persist_dir\\Local\" -Migrate"
+    ],
     "shortcuts": [
         [
             "krokiet.exe",
             "Krokiet"
         ]
     ],
-    "post_uninstall": "if ($purge) { Remove-Item \"$env:APPDATA\\Qarmin\\Krokiet\", \"$env:LOCALAPPDATA\\Qarmin\\Czkawka\" -Force -Recurse -ErrorAction SilentlyContinue }",
+    "uninstaller": {
+        "script": [
+            "$bucket = $install.bucket",
+            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "Remove-Junction \"$env:APPDATA\\Qarmin\\Krokiet\"",
+            "Remove-EmptyDirectory \"$env:APPDATA\\Qarmin\"",
+            "Remove-Junction \"$env:LOCALAPPDATA\\Qarmin\\Czkawka\"",
+            "Remove-EmptyDirectory \"$env:LOCALAPPDATA\\Qarmin\""
+        ]
+    },
     "checkver": "github",
     "autoupdate": {
         "architecture": {
