@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Compare pinned and latest SHA
@@ -49,96 +50,29 @@ jobs:
           printf 'stale=%s\n' "$stale" >> "$GITHUB_OUTPUT"
 
       - name: Manage stale-pin issues
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          LATEST_SHA: ${{ steps.detect.outputs.latest_sha }}
-          PINNED_SHA: ${{ steps.detect.outputs.pinned_sha }}
-          STALE: ${{ steps.detect.outputs.stale }}
+        if: always() && !cancelled() && steps.checkout.outcome == 'success' && steps.detect.outputs.stale != ''
+        uses: ./.github/actions/manage-alert-issue
         with:
-          script: |
-            const label = 'deps-stale';
-            const stale = (process.env.STALE || '').toLowerCase() === 'true';
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+          label: deps-stale
+          label_color: D93F0B
+          label_description: ScoopInstaller/GithubActions main-snapshot pin is behind upstream HEAD
+          state: ${{ steps.detect.outputs.stale == 'true' && 'open' || 'closed' }}
+          title: ScoopInstaller/GithubActions pin is stale
+          body: |
+            `ScoopInstaller/GithubActions` is pinned to a `main` snapshot, so Dependabot cannot track it.
 
-            if (!process.env.STALE) {
-              console.log('detect step did not produce a result; skipping issue management.');
-              return;
-            }
+            - Pinned: `${{ steps.detect.outputs.pinned_sha }}`
+            - Upstream `main` HEAD: `${{ steps.detect.outputs.latest_sha }}`
 
-            try {
-              await github.rest.issues.getLabel({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                name: label
-              });
-            } catch {
-              try {
-                await github.rest.issues.createLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  name: label,
-                  color: 'D93F0B',
-                  description: 'ScoopInstaller/GithubActions main-snapshot pin is behind upstream HEAD'
-                });
-              } catch (e) {
-                console.log('createLabel skipped:', e.message);
-              }
-            }
+            Update the pin in `.github/workflows/{excavator,pull_request,issues}.yml`, then re-run the **Check Scoop Actions Pin** workflow to close this issue.
 
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: label
-            });
+            Actions run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          fingerprint: ${{ steps.detect.outputs.pinned_sha }}->${{ steps.detect.outputs.latest_sha }}
+          update_comment: |
+            Upstream SHA changed (pinned `${{ steps.detect.outputs.pinned_sha }}`, upstream `${{ steps.detect.outputs.latest_sha }}`).
 
-            if (!stale) {
-              for (const issue of issues) {
-                await github.rest.issues.createComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: issue.number,
-                  body: `Pinned SHA is current (${process.env.LATEST_SHA}). Closing.\n\nRun: ${runUrl}`
-                });
-                await github.rest.issues.update({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: issue.number,
-                  state: 'closed',
-                  state_reason: 'completed'
-                });
-                console.log(`Closed resolved issue #${issue.number}`);
-              }
-              return;
-            }
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          close_comment: |
+            Pinned SHA is current (`${{ steps.detect.outputs.latest_sha }}`). Closing.
 
-            const body = [
-              '`ScoopInstaller/GithubActions` is pinned to a `main` snapshot, so Dependabot cannot track it.',
-              '',
-              `- Pinned: \`${process.env.PINNED_SHA}\``,
-              `- Upstream \`main\` HEAD: \`${process.env.LATEST_SHA}\``,
-              '',
-              'Update the pin in `.github/workflows/{excavator,pull_request,issues}.yml`, then re-run the **Check Scoop Actions Pin** workflow to close this issue.',
-              '',
-              `Actions run: ${runUrl}`
-            ].join('\n');
-
-            if (issues.length > 0) {
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issues[0].number,
-                body
-              });
-              console.log(`Updated issue #${issues[0].number}`);
-            } else {
-              await github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title: 'ScoopInstaller/GithubActions pin is stale',
-                labels: [label],
-                body
-              });
-              console.log('Created deps-stale issue');
-            }
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

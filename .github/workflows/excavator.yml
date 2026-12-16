@@ -21,8 +21,10 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Excavate
+        id: excavate
         uses: ScoopInstaller/GithubActions@5bceeda181721d9d10a18fdcc3ddca6f33467ae6 # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -30,78 +32,24 @@ jobs:
           # Do NOT set THROW_ERROR=1: one bad app would block updates for the whole bucket.
       # Safe to close every excavator-failure issue only because this job is the
       # sole creator of that label. Other jobs must use their own label.
-      - name: Close Resolved Failure Issues
-        if: success()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Manage excavator-failure issues
+        if: always() && !cancelled() && steps.checkout.outcome == 'success'
+        uses: ./.github/actions/manage-alert-issue
         with:
-          script: |
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: 'excavator-failure'
-            });
-            for (const issue of issues) {
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                state: 'closed',
-                state_reason: 'completed'
-              });
-              console.log(`Closed resolved issue #${issue.number}`);
-            }
-      - name: Report Failure
-        if: failure()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const label = 'excavator-failure';
+          label: excavator-failure
+          label_color: B60205
+          label_description: Excavator auto-update workflow failed
+          state: ${{ steps.excavate.outcome == 'success' && 'closed' || 'open' }}
+          title: '🚨 Excavator Auto-Update Workflow Failed'
+          body: |
+            The Excavator workflow encountered an error while scanning or updating manifests.
 
-            try {
-              await github.rest.issues.getLabel({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                name: label
-              });
-            } catch {
-              try {
-                await github.rest.issues.createLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  name: label,
-                  color: 'B60205',
-                  description: 'Excavator auto-update workflow failed'
-                });
-              } catch (e) {
-                console.log('createLabel skipped:', e.message);
-              }
-            }
+            Please check the [Actions Log](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details.
+          fingerprint: excavate-failed
+          close_comment: |
+            Resolved: Excavator completed successfully.
 
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: label
-            });
-            if (issues.length > 0) {
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issues[0].number,
-                body: `The Excavator workflow encountered an error while scanning or updating manifests.\n\nPlease check the [Actions Log](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}) for details.`
-              });
-              console.log(`Updated existing excavator-failure issue #${issues[0].number}`);
-              return;
-            }
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: '🚨 Excavator Auto-Update Workflow Failed',
-              labels: [label],
-              body: `The Excavator workflow encountered an error while scanning or updating manifests.\n\nPlease check the [Actions Log](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}) for details.`
-            });
-            console.log('Created excavator-failure issue');
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
   # Scoop treats per-app autoupdate failures as soft errors (Excavate can stay green).
   # Re-run checkver without -Update; residual "upstream newer" becomes a visible Issue.
@@ -113,6 +61,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name || 'master' }}
@@ -166,272 +115,156 @@ jobs:
           if-no-files-found: ignore
 
       # One issue, but for two distinct faults: manifests that lag upstream and
-      # manifests whose checkver could not produce a version at all. Reporting
-      # both under a single "autoupdate soft-fail" title pointed maintainers at
-      # autoupdate.url even when the real defect was in checkver, so the title,
-      # the intro, and the fix hints are now derived from which kinds are present.
-      - name: Manage manifest-outdated issues
-        if: always() && steps.detect.outcome == 'success'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      # manifests whose checkver could not produce a version at all. Title and
+      # intro are derived from which kinds are present; fix commands live solely
+      # in outdated-summary.md (generated by detect-outdated.ps1).
+      - name: Prepare manifest-outdated issue
+        id: outdated_issue
+        if: always() && !cancelled() && steps.detect.outcome == 'success'
+        shell: pwsh
         env:
           HAS_OUTDATED: ${{ steps.detect.outputs.has_outdated }}
           HAS_ERRORS: ${{ steps.detect.outputs.has_errors }}
           OUTDATED_COUNT: ${{ steps.detect.outputs.outdated_count }}
           ERROR_COUNT: ${{ steps.detect.outputs.error_count }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BODY_FILE: ${{ runner.temp }}/outdated-issue-body.md
+        run: |
+          $hasOutdated = ($env:HAS_OUTDATED ?? '').ToLowerInvariant() -eq 'true'
+          $hasErrors = ($env:HAS_ERRORS ?? '').ToLowerInvariant() -eq 'true'
+          $outdatedCount = if ($env:OUTDATED_COUNT) { $env:OUTDATED_COUNT } else { '?' }
+          $errorCount = if ($env:ERROR_COUNT) { $env:ERROR_COUNT } else { '?' }
+
+          if (-not $hasOutdated -and -not $hasErrors) {
+            'state=closed' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+            return
+          }
+
+          $summary = if (Test-Path -LiteralPath 'outdated-summary.md') {
+            (Get-Content -LiteralPath 'outdated-summary.md' -Raw -Encoding utf8).TrimEnd()
+          } else {
+            '_No summary file produced._'
+          }
+
+          $intro = [System.Collections.Generic.List[string]]::new()
+          $kinds = [System.Collections.Generic.List[string]]::new()
+          if ($hasOutdated) {
+            $intro.Add("- $outdatedCount manifest(s) **lag upstream**: ``checkver`` did find a newer version, but ``autoupdate`` did not land (bad URL template, asset rename, hash failure, etc.). The Excavate step can still be green.")
+            $kinds.Add('outdated')
+          }
+          if ($hasErrors) {
+            $intro.Add("- $errorCount manifest(s) **cannot be checked at all**: ``checkver`` failed, so whether they are current is unknown. This is a ``checkver`` problem, not an ``autoupdate`` one.")
+            $kinds.Add('checkver broken')
+          }
+
+          $title = "⚠️ Unhealthy manifests ($($kinds -join ' + '))"
+          $body = @(
+            'Excavator finished, but the bucket is not fully healthy.'
+            ''
+            $intro
+            ''
+            $summary
+            ''
+            "Actions run: $($env:RUN_URL)"
+          ) -join "`n"
+
+          [System.IO.File]::WriteAllText($env:BODY_FILE, "$body`n", [System.Text.UTF8Encoding]::new($false))
+          @(
+            'state=open'
+            "title=$title"
+            "update_comment=Failure set changed after run $($env:RUN_URL) ($($kinds -join ', '))"
+          ) | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+
+      - name: Manage manifest-outdated issues
+        if: always() && !cancelled() && steps.outdated_issue.outcome == 'success'
+        uses: ./.github/actions/manage-alert-issue
         with:
-          script: |
-            const fs = require('fs');
-            const label = 'manifest-outdated';
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const hasOutdated = (process.env.HAS_OUTDATED || '').toLowerCase() === 'true';
-            const hasErrors = (process.env.HAS_ERRORS || '').toLowerCase() === 'true';
-            const outdatedCount = process.env.OUTDATED_COUNT || '?';
-            const errorCount = process.env.ERROR_COUNT || '?';
+          label: manifest-outdated
+          label_color: E4A73E
+          label_description: Bucket manifest lags upstream or checkver is broken
+          state: ${{ steps.outdated_issue.outputs.state }}
+          title: ${{ steps.outdated_issue.outputs.title }}
+          body_file: ${{ runner.temp }}/outdated-issue-body.md
+          fingerprint: ${{ steps.detect.outputs.fingerprint }}
+          update_comment: ${{ steps.outdated_issue.outputs.update_comment }}
+          close_comment: |
+            Resolved: no residual outdated manifests and no checkver errors on re-check.
 
-            let summary = '';
-            try {
-              summary = fs.readFileSync('outdated-summary.md', 'utf8');
-            } catch {
-              summary = '_No summary file produced._\n';
-            }
-
-            try {
-              await github.rest.issues.getLabel({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                name: label
-              });
-            } catch {
-              try {
-                await github.rest.issues.createLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  name: label,
-                  color: 'E4A73E',
-                  description: 'Bucket manifest lags upstream or checkver is broken'
-                });
-              } catch (e) {
-                console.log('createLabel skipped:', e.message);
-              }
-            }
-
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: label
-            });
-
-            if (!hasOutdated && !hasErrors) {
-              for (const issue of issues) {
-                await github.rest.issues.createComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: issue.number,
-                  body: `Resolved: no residual outdated manifests and no checkver errors on re-check.\n\nRun: ${runUrl}`
-                });
-                await github.rest.issues.update({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: issue.number,
-                  state: 'closed',
-                  state_reason: 'completed'
-                });
-                console.log(`Closed resolved issue #${issue.number}`);
-              }
-              return;
-            }
-
-            const intro = [];
-            const fixes = [];
-
-            if (hasOutdated) {
-              intro.push(
-                `- ${outdatedCount} manifest(s) **lag upstream**: \`checkver\` did find a newer version, but \`autoupdate\` did not land (bad URL template, asset rename, hash failure, etc.). The Excavate step can still be green.`
-              );
-              fixes.push(
-                'For each lagging manifest (rewrite the URL and refresh hashes from upstream):',
-                '',
-                '```powershell',
-                '.\\bin\\checkver.ps1 <app> -u',
-                '```'
-              );
-            }
-
-            if (hasErrors) {
-              intro.push(
-                `- ${errorCount} manifest(s) **cannot be checked at all**: \`checkver\` failed, so whether they are current is unknown. This is a \`checkver\` problem, not an \`autoupdate\` one.`
-              );
-              fixes.push(
-                'For each uncheckable manifest (inspect the error first — do **not** use `-u`, it needs a working checkver):',
-                '',
-                '```powershell',
-                '.\\bin\\checkver.ps1 <app> -ThrowError',
-                '```'
-              );
-            }
-
-            const kinds = [hasOutdated ? 'outdated' : null, hasErrors ? 'checkver broken' : null].filter(Boolean);
-            const title = `⚠️ Unhealthy manifests (${kinds.join(' + ')})`;
-
-            const body = [
-              'Excavator finished, but the bucket is not fully healthy.',
-              '',
-              ...intro,
-              '',
-              summary,
-              '',
-              `Actions run: ${runUrl}`,
-              '',
-              '### Fix locally',
-              ...fixes
-            ].join('\n');
-
-            if (issues.length > 0) {
-              const issue = issues[0];
-              // Rename an existing issue too: its title is derived from the current
-              // state, so a leftover title from an earlier failure kind would keep
-              // describing a fault that has since changed.
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                title,
-                body
-              });
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                body: `Updated after run ${runUrl} (${kinds.join(', ')})`
-              });
-              console.log(`Updated issue #${issue.number}`);
-            } else {
-              await github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title,
-                labels: [label],
-                body
-              });
-              console.log('Created manifest-outdated issue');
-            }
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
       # Uses its own label, not excavator-failure: the excavate job unconditionally
       # closes every excavator-failure issue on success, so sharing the label made
       # a persistently broken detect step churn a brand-new issue every run.
-      - name: Manage detect-failure issues
-        if: always() && !cancelled() && (steps.detect.outcome == 'success' || steps.detect.outcome == 'failure' || failure())
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Prepare detect-failure issue
+        id: detect_failure_issue
+        if: always() && !cancelled() && steps.checkout.outcome == 'success' && (steps.detect.outcome == 'success' || steps.detect.outcome == 'failure' || failure())
+        shell: pwsh
         env:
           VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
           DETECT_OUTCOME: ${{ steps.detect.outcome }}
-        with:
-          script: |
-            const label = 'detect-failure';
-            const validateOutcome = process.env.VALIDATE_OUTCOME || '';
-            const detectOutcome = process.env.DETECT_OUTCOME || '';
-            const validateSucceeded = validateOutcome === 'success';
-            const detectSucceeded = detectOutcome === 'success';
-            const failed = !validateSucceeded || !detectSucceeded;
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BODY_FILE: ${{ runner.temp }}/detect-failure-body.md
+        run: |
+          $validateOutcome = if ($env:VALIDATE_OUTCOME) { $env:VALIDATE_OUTCOME } else { 'unknown' }
+          $detectOutcome = if ($env:DETECT_OUTCOME) { $env:DETECT_OUTCOME } else { 'unknown' }
+          $validateSucceeded = ($validateOutcome -eq 'success')
+          $detectSucceeded = ($detectOutcome -eq 'success')
 
-            try {
-              await github.rest.issues.getLabel({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                name: label
-              });
-            } catch {
-              try {
-                await github.rest.issues.createLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  name: label,
-                  color: 'B60205',
-                  description: 'detect-outdated job failed (manifest validation or drift check)'
-                });
-              } catch (e) {
-                console.log('createLabel skipped:', e.message);
-              }
-            }
+          if ($validateSucceeded -and $detectSucceeded) {
+            'state=closed' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+            return
+          }
 
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: label
-            });
-
-            if (!failed) {
-              for (const issue of issues) {
-                await github.rest.issues.createComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: issue.number,
-                  body: `Resolved: detect-outdated (manifest validation and drift check) completed successfully.\n\nRun: ${runUrl}`
-                });
-                await github.rest.issues.update({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: issue.number,
-                  state: 'closed',
-                  state_reason: 'completed'
-                });
-                console.log(`Closed resolved issue #${issue.number}`);
-              }
-              return;
-            }
-
-            const details = [];
-            const repro = [];
-            if (!validateSucceeded) {
-              details.push(
-                validateOutcome === 'failure'
-                  ? '- **Manifest validation (lint + Scoop schema)** failed (likely introduced by an Excavator auto-update commit that bypassed `on: push` CI).'
-                  : `- **Manifest validation** did not run (outcome: \`${validateOutcome || 'unknown'}\`, likely Scoop setup or checkout failure).`
-              );
-              repro.push('.\\bin\\lint.ps1', '.\\bin\\test.ps1');
-            }
-            if (!detectSucceeded) {
-              details.push('- **Drift detection (`detect-outdated.ps1`)** failed or did not run, so residual manifest drift could not be verified.');
-              repro.push('.\\bin\\detect-outdated.ps1 -Dir .\\bucket');
-            }
-
-            const body = [
-              'The **detect-outdated** job failed:',
-              '',
-              ...details,
-              '',
-              `Actions run: ${runUrl}`,
-              '',
-              '### Reproduce locally',
-              '```powershell',
-              ...repro,
-              '```'
-            ].join('\n');
-
-            if (issues.length > 0) {
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issues[0].number,
-                body
-              });
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issues[0].number,
-                body: `Still failing after run ${runUrl}`
-              });
-              console.log(`Updated issue #${issues[0].number}`);
+          $details = [System.Collections.Generic.List[string]]::new()
+          $repro = [System.Collections.Generic.List[string]]::new()
+          if (-not $validateSucceeded) {
+            if ($validateOutcome -eq 'failure') {
+              $details.Add('- **Manifest validation (lint + Scoop schema)** failed (likely introduced by an Excavator auto-update commit that bypassed `on: push` CI).')
             } else {
-              await github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title: '🚨 detect-outdated job failed',
-                labels: [label],
-                body
-              });
-              console.log('Created detect-failure issue');
+              $details.Add("- **Manifest validation** did not run (outcome: ``$validateOutcome``, likely Scoop setup or checkout failure).")
             }
+            $repro.Add('.\bin\lint.ps1')
+            $repro.Add('.\bin\test.ps1')
+          }
+          if (-not $detectSucceeded) {
+            $details.Add('- **Drift detection (`detect-outdated.ps1`)** failed or did not run, so residual manifest drift could not be verified.')
+            $repro.Add('.\bin\detect-outdated.ps1 -Dir .\bucket')
+          }
+
+          $body = @(
+            'The **detect-outdated** job failed:'
+            ''
+            $details
+            ''
+            "Actions run: $($env:RUN_URL)"
+            ''
+            '### Reproduce locally'
+            '```powershell'
+            $repro
+            '```'
+          ) -join "`n"
+
+          $fingerprint = "validate:$validateOutcome|detect:$detectOutcome"
+          [System.IO.File]::WriteAllText($env:BODY_FILE, "$body`n", [System.Text.UTF8Encoding]::new($false))
+          @(
+            'state=open'
+            "fingerprint=$fingerprint"
+            "update_comment=Failure state changed after run $($env:RUN_URL) (validate=$validateOutcome, detect=$detectOutcome)"
+          ) | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+
+      - name: Manage detect-failure issues
+        if: always() && !cancelled() && steps.detect_failure_issue.outcome == 'success'
+        uses: ./.github/actions/manage-alert-issue
+        with:
+          label: detect-failure
+          label_color: B60205
+          label_description: detect-outdated job failed (manifest validation or drift check)
+          state: ${{ steps.detect_failure_issue.outputs.state }}
+          title: '🚨 detect-outdated job failed'
+          body_file: ${{ runner.temp }}/detect-failure-body.md
+          fingerprint: ${{ steps.detect_failure_issue.outputs.fingerprint }}
+          update_comment: ${{ steps.detect_failure_issue.outputs.update_comment }}
+          close_comment: |
+            Resolved: detect-outdated (manifest validation and drift check) completed successfully.
+
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

@@ -5,9 +5,10 @@ on:
     types: [opened, labeled]
 
 permissions:
-  # Auto hash fixing commits
+  # Auto hash fixing commits (and PR fallback if branch protection is enabled)
   contents: write
   issues: write
+  pull-requests: write
 
 concurrency:
   group: issue-${{ github.event.issue.number }}
@@ -18,9 +19,19 @@ jobs:
     name: IssueHandler
     runs-on: windows-latest
     timeout-minutes: 15
+    # Pre-filter `opened` to titles matching ScoopInstaller/GithubActions's
+    # `<app>@<version>: <problem>` grammar (`hash check`, `download...failed`,
+    # `(decompress|extract)...error`) so unrelated bug/request issues do not
+    # spin up a Windows runner. Maintainers can still force a run with `verify`.
     if: >-
-      github.event.action == 'opened' ||
-      (github.event.action == 'labeled' && github.event.label.name == 'verify')
+      (github.event.action == 'labeled' && github.event.label.name == 'verify') ||
+      (github.event.action == 'opened' &&
+        contains(github.event.issue.title, '@') &&
+        contains(github.event.issue.title, ':') &&
+        (contains(github.event.issue.title, 'hash') ||
+          contains(github.event.issue.title, 'download') ||
+          contains(github.event.issue.title, 'decompress') ||
+          contains(github.event.issue.title, 'extract')))
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

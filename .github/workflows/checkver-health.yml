@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Scoop (cached)
@@ -33,11 +34,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SCOOP_GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # -IgnoreDrift: drift is owned by Excavator's detect-outdated job
-          # (manifest-outdated label). This job runs 3h10m after the 00:20 UTC
-          # Excavator run, so any upstream release in that window is pending —
-          # not a fault. Only checkver errors and dead URLs fail this check.
-          .\bin\checkver-health.ps1 -Dir .\bucket -SummaryPath .\checkver-health-summary.md -IgnoreDrift
+          # -IgnoreDrift and -IgnoreCheckverErrors: drift and checkver errors are
+          # owned by Excavator's detect-outdated job (manifest-outdated label,
+          # every 8h) so a broken checkver does not open two separate issues.
+          # This daily job owns deep checks detect-outdated cannot run: silent
+          # checkver no-ops, download URL liveness, autoupdate URL templates, and
+          # autoupdate.hash extraction pre-checks.
+          .\bin\checkver-health.ps1 -Dir .\bucket -SummaryPath .\checkver-health-summary.md -IgnoreDrift -IgnoreCheckverErrors
 
       - name: Upload health summary
         if: always()
@@ -47,104 +50,73 @@ jobs:
           path: checkver-health-summary.md
           if-no-files-found: ignore
 
-      - name: Close resolved checkver-failure issues
-        if: steps.health.outcome == 'success'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: 'checkver-failure'
-            });
-            for (const issue of issues) {
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                state: 'closed',
-                state_reason: 'completed'
-              });
-              console.log(`Closed resolved issue #${issue.number}`);
-            }
-
-      - name: Report checkver failure
-        if: failure()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Prepare checkver-failure issue
+        id: alert_issue
+        if: always() && !cancelled() && steps.checkout.outcome == 'success'
+        shell: pwsh
         env:
           HEALTH_OUTCOME: ${{ steps.health.outcome }}
+          HEALTH_FINGERPRINT: ${{ steps.health.outputs.fingerprint }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BODY_FILE: ${{ runner.temp }}/health-issue-body.md
+        run: |
+          $healthOutcome = if ($env:HEALTH_OUTCOME) { $env:HEALTH_OUTCOME } else { 'unknown' }
+          if ($healthOutcome -eq 'success') {
+            'state=closed' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+            return
+          }
+
+          $summary = if (Test-Path -LiteralPath 'checkver-health-summary.md') {
+            (Get-Content -LiteralPath 'checkver-health-summary.md' -Raw -Encoding utf8).TrimEnd()
+          } else {
+            '_No summary file produced._'
+          }
+
+          $intro = if ($healthOutcome -eq 'failure') {
+            'Bucket deep health check failed: silent checkver no-op, dead download URL, broken autoupdate URL template, or failing `autoupdate.hash` extraction.'
+          } else {
+            'Checkver health workflow failed before completing the health check (e.g. Scoop setup or checkout failure).'
+          }
+
+          $body = @(
+            $intro
+            ''
+            $summary
+            ''
+            "Actions run: $($env:RUN_URL)"
+            ''
+            '### Fix locally'
+            '```powershell'
+            '.\bin\checkver-health.ps1 -IgnoreDrift -IgnoreCheckverErrors'
+            '```'
+          ) -join "`n"
+
+          $fingerprint = if ($healthOutcome -eq 'failure' -and $env:HEALTH_FINGERPRINT) {
+            $env:HEALTH_FINGERPRINT
+          } else {
+            "workflow:$healthOutcome"
+          }
+
+          [System.IO.File]::WriteAllText($env:BODY_FILE, "$body`n", [System.Text.UTF8Encoding]::new($false))
+          @(
+            'state=open'
+            "fingerprint=$fingerprint"
+            "update_comment=Failure set changed after run $($env:RUN_URL)"
+          ) | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+
+      - name: Manage checkver-failure issues
+        if: always() && !cancelled() && steps.alert_issue.outcome == 'success'
+        uses: ./.github/actions/manage-alert-issue
         with:
-          script: |
-            const fs = require('fs');
-            const label = 'checkver-failure';
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const healthFailed = process.env.HEALTH_OUTCOME === 'failure';
+          label: checkver-failure
+          label_color: D93F0B
+          label_description: Scheduled deep health check failed (URL, hash extraction, or silent no-op)
+          state: ${{ steps.alert_issue.outputs.state }}
+          title: '⚠️ Checkver health check failed'
+          body_file: ${{ runner.temp }}/health-issue-body.md
+          fingerprint: ${{ steps.alert_issue.outputs.fingerprint }}
+          update_comment: ${{ steps.alert_issue.outputs.update_comment }}
+          close_comment: |
+            Resolved: bucket deep health check passed.
 
-            let summary = '_No summary file produced._\n';
-            try {
-              summary = fs.readFileSync('checkver-health-summary.md', 'utf8');
-            } catch {}
-
-            try {
-              await github.rest.issues.getLabel({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                name: label
-              });
-            } catch {
-              try {
-                await github.rest.issues.createLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  name: label,
-                  color: 'D93F0B',
-                  description: 'Scheduled checkver health check failed'
-                });
-              } catch (e) {
-                console.log('createLabel skipped:', e.message);
-              }
-            }
-
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: label
-            });
-
-            const intro = healthFailed
-              ? 'Checkver health check failed: one or more manifests cannot be checked, or download URLs failed.'
-              : 'Checkver health workflow failed before completing the health check (e.g. Scoop setup or checkout failure).';
-
-            const body = [
-              intro,
-              '',
-              summary,
-              '',
-              `Actions run: ${runUrl}`,
-              '',
-              '### Fix locally',
-              '```powershell',
-              '.\\bin\\checkver-health.ps1 -IgnoreDrift',
-              '```'
-            ].join('\n');
-
-            if (issues.length > 0) {
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issues[0].number,
-                body
-              });
-              console.log(`Updated issue #${issues[0].number}`);
-            } else {
-              await github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title: '⚠️ Checkver health check failed',
-                labels: [label],
-                body
-              });
-              console.log('Created checkver-failure issue');
-            }
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

@@ -1,5 +1,6 @@
 name: 🔢 Hash Error
 description: Open an issue about a package's hash is incorrect.
+title: "<app>@<version>: hash check failed"
 labels: ["bug"]
 body:
 - type: checkboxes

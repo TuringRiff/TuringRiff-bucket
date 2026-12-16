@@ -20,7 +20,8 @@
 
 .OUTPUTS
     GITHUB_OUTPUT keys: has_outdated, has_errors, outdated_count, error_count,
-    and has_drift (true when either kind is present).
+    has_drift (true when either kind is present), and fingerprint (stable
+    identifier of the current outdated/error app set for issue deduplication).
     has_outdated and has_errors are reported separately because they are
     different faults: outdated means checkver worked but autoupdate did not land,
     while errors means the app could not be checked at all.
@@ -124,6 +125,24 @@ Write-Host $summary
 $hasOutdated = $outdated.Count -gt 0
 $hasErrors = $errors.Count -gt 0
 
+# Build a deterministic fingerprint of the current failure set so the workflow
+# only posts an update comment when the failing apps/versions actually change.
+$fpParts = [System.Collections.Generic.List[string]]::new()
+foreach ($item in ($outdated | Sort-Object App)) {
+    $fpParts.Add("outdated:$($item.App)@$($item.DetectedVersion)")
+}
+foreach ($err in ($errors | Sort-Object)) {
+    $errKey = if ($err -match '^([\w*][\w.-]*):') {
+        $Matches[1]
+    } elseif ($err -match 'Could not update\s+([\w][\w.-]*)') {
+        $Matches[1]
+    } else {
+        ($err -replace '\s+', ' ').Trim()
+    }
+    $fpParts.Add("error:$errKey")
+}
+$fingerprint = ($fpParts | Select-Object -Unique) -join '|'
+
 # has_outdated and has_errors stay separate on purpose. They are different
 # faults: an outdated app needs an autoupdate fix, an erroring app needs its
 # checkver fixed. A consumer that only looks at has_drift cannot tell them
@@ -137,6 +156,7 @@ Write-GitHubOutput -Values ([ordered]@{
         outdated_count = $outdated.Count
         error_count    = $errors.Count
         has_drift      = ($hasOutdated -or $hasErrors)
+        fingerprint    = $fingerprint
     })
 
 if ($env:GITHUB_STEP_SUMMARY) {

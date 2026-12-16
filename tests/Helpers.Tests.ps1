@@ -272,6 +272,144 @@ Describe 'bin/checkver-health.ps1' {
             Expand-AutoupdateTemplate -Template $t2 -Version '1.2.3' | Should -BeNullOrEmpty
         }
     }
+
+    Context 'Format-ExtractedHash' {
+        It 'normalizes sha256 prefixes and maps md5, sha1, sha256, and sha512 lengths while rejecting invalid lengths' {
+            $md5 = '0123456789ABCDEF0123456789ABCDEF'
+            $sha1 = '0123456789ABCDEF0123456789ABCDEF01234567'
+            $sha256 = 'A' * 64
+            $sha512 = 'B' * 128
+
+            Format-ExtractedHash -Hash $md5 | Should -Be "md5:$($md5.ToLowerInvariant())"
+            Format-ExtractedHash -Hash $sha1 | Should -Be "sha1:$($sha1.ToLowerInvariant())"
+            Format-ExtractedHash -Hash "  SHA256:$sha256  " | Should -Be $sha256.ToLowerInvariant()
+            Format-ExtractedHash -Hash $sha512 | Should -Be "sha512:$($sha512.ToLowerInvariant())"
+            Format-ExtractedHash -Hash 'not-a-hash' | Should -BeNullOrEmpty
+            Format-ExtractedHash -Hash '' | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'Get-AutoupdateHashTargets' {
+        It 'collects top-level and architecture-specific hash rules and skips mode=download' {
+            $manifestArch = [pscustomobject]@{
+                version      = '1.2.3'
+                architecture = [pscustomobject]@{
+                    '64bit' = [pscustomobject]@{ url = 'https://example.com/app-x64.zip'; hash = ('a' * 64) }
+                    'arm64' = [pscustomobject]@{ url = 'https://example.com/app-arm64.zip'; hash = ('b' * 64) }
+                }
+                autoupdate   = [pscustomobject]@{
+                    hash         = [pscustomobject]@{ url = '$baseurl/SHA256SUMS.txt' }
+                    architecture = [pscustomobject]@{
+                        'arm64' = [pscustomobject]@{
+                            hash = [pscustomobject]@{ url = '$url.sha256'; regex = '$sha256' }
+                        }
+                    }
+                }
+            }
+            $targets = @(Get-AutoupdateHashTargets -Manifest $manifestArch)
+            $targets.Count | Should -Be 2
+            $targets[0].Arch | Should -Be '64bit'
+            $targets[0].HashConfig.url | Should -Be '$baseurl/SHA256SUMS.txt'
+            $targets[1].Arch | Should -Be 'arm64'
+            $targets[1].HashConfig.url | Should -Be '$url.sha256'
+
+            $manifestDownload = [pscustomobject]@{
+                version    = '1.0.0'
+                url        = 'https://example.com/app.exe'
+                hash       = ('c' * 64)
+                autoupdate = [pscustomobject]@{
+                    hash = [pscustomobject]@{ mode = 'download' }
+                }
+            }
+            @(Get-AutoupdateHashTargets -Manifest $manifestDownload).Count | Should -Be 0
+        }
+    }
+
+    Context 'Get-ScoopRemoteFilename and New-HashSubstitutions' {
+        It 'strips Scoop rename fragments, decodes %20, preserves literal +, and builds version tokens' {
+            $url = 'https://example.com/releases/v1.2.3/App%20Setup+x64.exe#/dl.7z'
+            Get-ScoopRemoteFilename -Url $url | Should -Be 'App Setup+x64.exe'
+
+            $subs = New-HashSubstitutions -Version '1.2.3-beta' -Url $url
+            $subs['$version'] | Should -Be '1.2.3-beta'
+            $subs['$majorVersion'] | Should -Be '1'
+            $subs['$minorVersion'] | Should -Be '2'
+            $subs['$patchVersion'] | Should -Be '3'
+            $subs['$cleanVersion'] | Should -Be '123beta'
+            $subs['$underscoreVersion'] | Should -Be '1_2_3_beta'
+            $subs['$url'] | Should -Be 'https://example.com/releases/v1.2.3/App%20Setup+x64.exe'
+            $subs['$baseurl'] | Should -Be 'https://example.com/releases/v1.2.3'
+            $subs['$basename'] | Should -Be 'App Setup+x64.exe'
+            $subs['$basenameNoExt'] | Should -Be 'App Setup+x64'
+        }
+    }
+
+    Context 'Get-ExtractedHashFromContent' {
+        It 'extracts hashes from explicit regex, bare single-hash files, multi-line checksum fallbacks, base64, and xpath' {
+            $url = 'https://example.com/releases/1.2.3/demo+x64.zip'
+            $subs = New-HashSubstitutions -Version '1.2.3' -Url $url
+            $h1 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+            $h2 = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'
+
+            # Explicit regex with $sha256 and regex-escaped $basename (literal '+')
+            $cfgRegex = [pscustomobject]@{ url = '$baseurl/sums.txt'; regex = '$sha256\s+$basename' }
+            Get-ExtractedHashFromContent -Content "$h1  other.zip`n$h2  demo+x64.zip`n" -HashConfig $cfgRegex -Substitutions $subs | Should -Be $h2
+
+            # Default bare hash file
+            $cfgBare = [pscustomobject]@{ url = '$url.sha256' }
+            Get-ExtractedHashFromContent -Content "  $($h1.ToUpperInvariant())`r`n" -HashConfig $cfgBare -Substitutions $subs | Should -Be $h1
+
+            # Multi-line checksum file fallback by $basename without explicit regex
+            $checksumText = "$h1 *other.zip`n$h2  demo+x64.zip`n"
+            Get-ExtractedHashFromContent -Content $checksumText -HashConfig $cfgBare -Substitutions $subs | Should -Be $h2
+
+            # Base64 sha256 decoding
+            $rawBytes = [byte[]]@(for ($i = 0; $i -lt 32; $i++) { [Convert]::ToByte($h1.Substring($i * 2, 2), 16) })
+            $b64 = [Convert]::ToBase64String($rawBytes)
+            $cfgB64 = [pscustomobject]@{ url = '$baseurl/latest.yml'; regex = 'sha256:\s*$base64' }
+            Get-ExtractedHashFromContent -Content "sha256: $b64" -HashConfig $cfgB64 -Substitutions $subs | Should -Be $h1
+
+            # XPath with XML namespace
+            $xml = '<ns:root xmlns:ns="urn:test"><ns:file name="demo+x64.zip"><ns:sha256>' + $h2 + '</ns:sha256></ns:file></ns:root>'
+            $cfgXpath = [pscustomobject]@{ url = '$baseurl/hash.xml'; xpath = "//ns:file[@name='`$basename']/ns:sha256" }
+            Get-ExtractedHashFromContent -Content $xml -HashConfig $cfgXpath -Substitutions $subs | Should -Be $h2
+        }
+
+        It 'extracts sha256-prefixed digest via jsonpath' {
+            $dll = if ($env:SCOOP_HOME) { Join-Path $env:SCOOP_HOME 'supporting\validator\bin\Newtonsoft.Json.dll' } else { '' }
+            if (-not $dll -or -not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+                $scoopCmd = Get-Command scoop -ErrorAction SilentlyContinue
+                if ($scoopCmd) {
+                    $candidateRoot = Split-Path (Split-Path $scoopCmd.Source -Parent) -Parent
+                    $candidateDll = Join-Path $candidateRoot 'apps\scoop\current\supporting\validator\bin\Newtonsoft.Json.dll'
+                    if (Test-Path -LiteralPath $candidateDll -PathType Leaf) {
+                        $dll = $candidateDll
+                    }
+                }
+            }
+            if (-not ('Newtonsoft.Json.JsonConvert' -as [type]) -and (-not $dll -or -not (Test-Path -LiteralPath $dll -PathType Leaf))) {
+                Set-ItResult -Skipped -Because 'Newtonsoft.Json is not loaded and SCOOP_HOME is unset'
+                return
+            }
+
+            $h = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'
+            $json = '{"assets":[{"name":"demo.zip","digest":"sha256:' + $h + '"}]}'
+            $subs = New-HashSubstitutions -Version '1.0.0' -Url 'https://example.com/demo.zip'
+            $cfg = [pscustomobject]@{ url = 'https://api.github.com/test'; jsonpath = '$.assets[?(@.name == ''$basename'')].digest' }
+
+            Get-ExtractedHashFromContent -Content $json -HashConfig $cfg -Substitutions $subs -NewtonsoftDllPath $dll | Should -Be $h
+        }
+    }
+
+    Context 'Test-UrlsConcurrent' {
+        It 'handles empty URL arrays and rejects non-http(s) URLs offline' {
+            (Test-UrlsConcurrent -Urls @()).Count | Should -Be 0
+
+            $res = Test-UrlsConcurrent -Urls @('ftp://example.com/file.zip')
+            $res['ftp://example.com/file.zip'].Ok | Should -BeFalse
+            $res['ftp://example.com/file.zip'].Status | Should -Be 'unsupported'
+        }
+    }
 }
 
 Describe 'bin/lint.ps1' {

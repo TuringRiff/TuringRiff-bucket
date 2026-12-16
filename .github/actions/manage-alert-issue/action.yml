@@ -1,0 +1,229 @@
+name: Manage Alert Issue
+description: >-
+  Idempotently open, update, or close GitHub alert issues keyed by a label.
+  Deduplicates repeat failure comments using an embedded fingerprint marker and
+  closes any duplicate open issues under the same label.
+
+inputs:
+  label:
+    description: Issue label identifying this alert stream.
+    required: true
+  label_color:
+    description: 6-character hex color (without '#') used when creating the label.
+    required: false
+    default: 'D93F0B'
+  label_description:
+    description: Description used when creating the label.
+    required: false
+    default: ''
+  state:
+    description: Desired alert state: 'open' (alert active) or 'closed' (resolved).
+    required: true
+  title:
+    description: Issue title (used when state == 'open').
+    required: false
+    default: ''
+  body:
+    description: Issue body text (used when state == 'open' and body_file is empty).
+    required: false
+    default: ''
+  body_file:
+    description: Path to a file containing the issue body (takes precedence over body).
+    required: false
+    default: ''
+  fingerprint:
+    description: >-
+      Stable identifier of the current failure set. When updating an open issue,
+      a comment is posted only if the fingerprint changed since the previous run.
+      Empty disables change-commenting on updates (only the issue body/title is refreshed).
+    required: false
+    default: ''
+  update_comment:
+    description: Optional comment posted when an existing open issue's fingerprint changes.
+    required: false
+    default: ''
+  close_comment:
+    description: Optional comment posted when closing resolved alert issue(s).
+    required: false
+    default: ''
+  token:
+    description: GitHub token with issues:write permission.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Reconcile alert issue
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        ALERT_LABEL: ${{ inputs.label }}
+        ALERT_LABEL_COLOR: ${{ inputs.label_color }}
+        ALERT_LABEL_DESCRIPTION: ${{ inputs.label_description }}
+        ALERT_STATE: ${{ inputs.state }}
+        ALERT_TITLE: ${{ inputs.title }}
+        ALERT_BODY: ${{ inputs.body }}
+        ALERT_BODY_FILE: ${{ inputs.body_file }}
+        ALERT_FINGERPRINT: ${{ inputs.fingerprint }}
+        ALERT_UPDATE_COMMENT: ${{ inputs.update_comment }}
+        ALERT_CLOSE_COMMENT: ${{ inputs.close_comment }}
+      with:
+        github-token: ${{ inputs.token }}
+        script: |
+          const fs = require('fs');
+          const { owner, repo } = context.repo;
+          const label = (process.env.ALERT_LABEL || '').trim();
+          const labelColor = (process.env.ALERT_LABEL_COLOR || 'D93F0B').trim();
+          const labelDescription = (process.env.ALERT_LABEL_DESCRIPTION || '').trim();
+          const desiredState = (process.env.ALERT_STATE || '').trim().toLowerCase();
+          const title = (process.env.ALERT_TITLE || '').trim();
+          const bodyFile = (process.env.ALERT_BODY_FILE || '').trim();
+          const fingerprint = (process.env.ALERT_FINGERPRINT || '').trim();
+          const updateComment = (process.env.ALERT_UPDATE_COMMENT || '').trim();
+          const closeComment = (process.env.ALERT_CLOSE_COMMENT || '').trim();
+
+          if (!label) {
+            core.setFailed('manage-alert-issue: input "label" is required.');
+            return;
+          }
+          if (desiredState !== 'open' && desiredState !== 'closed') {
+            core.setFailed(`manage-alert-issue: input "state" must be "open" or "closed" (got "${desiredState}").`);
+            return;
+          }
+
+          const markerPrefix = '<!-- alert-fingerprint: ';
+          const markerSuffix = ' -->';
+          const extractFingerprint = (text) => {
+            if (!text) return null;
+            const match = text.match(/<!--\s*alert-fingerprint:\s*([^\r\n]*?)\s*-->/);
+            return match ? match[1].trim() : null;
+          };
+
+          const rawIssues = await github.paginate(github.rest.issues.listForRepo, {
+            owner,
+            repo,
+            state: 'open',
+            labels: label,
+            per_page: 100
+          });
+          // listForRepo returns PRs too; ignore any PR that happens to carry the label.
+          const openIssues = rawIssues
+            .filter((item) => !item.pull_request)
+            .sort((a, b) => a.number - b.number);
+
+          if (desiredState === 'closed') {
+            for (const issue of openIssues) {
+              if (closeComment) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  body: closeComment
+                });
+              }
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issue.number,
+                state: 'closed',
+                state_reason: 'completed'
+              });
+              console.log(`Closed resolved ${label} issue #${issue.number}`);
+            }
+            if (openIssues.length === 0) {
+              console.log(`No open ${label} issues to close.`);
+            }
+            return;
+          }
+
+          // Ensure label exists before creating/updating an alert issue.
+          try {
+            await github.rest.issues.getLabel({ owner, repo, name: label });
+          } catch {
+            try {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: label,
+                color: labelColor,
+                description: labelDescription
+              });
+            } catch (e) {
+              console.log(`createLabel(${label}) skipped:`, e.message);
+            }
+          }
+
+          if (!title) {
+            core.setFailed('manage-alert-issue: input "title" is required when state is "open".');
+            return;
+          }
+
+          let body = process.env.ALERT_BODY || '';
+          if (bodyFile) {
+            try {
+              body = fs.readFileSync(bodyFile, 'utf8');
+            } catch (e) {
+              console.log(`body_file "${bodyFile}" could not be read (${e.message}); falling back to body input.`);
+            }
+          }
+          if (fingerprint) {
+            // Strip any caller-provided marker and append a canonical one at the end.
+            const cleanBody = body.replace(/\r?\n*<!--\s*alert-fingerprint:[^\r\n]*?-->\s*$/m, '').trimEnd();
+            const safeFingerprint = fingerprint.replace(/-->/g, '-- >');
+            body = `${cleanBody}\n\n${markerPrefix}${safeFingerprint}${markerSuffix}\n`;
+          }
+
+          if (openIssues.length > 0) {
+            const [primary, ...duplicates] = openIssues;
+            const previousFingerprint = extractFingerprint(primary.body);
+            const normalizedFingerprint = fingerprint.replace(/-->/g, '-- >');
+
+            await github.rest.issues.update({
+              owner,
+              repo,
+              issue_number: primary.number,
+              title,
+              body
+            });
+            console.log(`Updated ${label} issue #${primary.number}`);
+
+            if (normalizedFingerprint && updateComment && previousFingerprint !== normalizedFingerprint) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: primary.number,
+                body: updateComment
+              });
+              console.log(`Posted change comment on #${primary.number} (fingerprint changed)`);
+            } else if (normalizedFingerprint && previousFingerprint === normalizedFingerprint) {
+              console.log(`Skipped repeat comment on #${primary.number} (fingerprint unchanged)`);
+            }
+
+            // Clean up any stray duplicate open issues under the same alert label.
+            for (const dup of duplicates) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: dup.number,
+                body: `Closing duplicate alert issue; tracked in #${primary.number}.`
+              });
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: dup.number,
+                state: 'closed',
+                state_reason: 'not_planned'
+              });
+              console.log(`Closed duplicate ${label} issue #${dup.number} in favor of #${primary.number}`);
+            }
+            return;
+          }
+
+          const { data: created } = await github.rest.issues.create({
+            owner,
+            repo,
+            title,
+            labels: [label],
+            body
+          });
+          console.log(`Created ${label} issue #${created.number}`);
