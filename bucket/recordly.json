@@ -43,6 +43,10 @@
             "64bit": {
                 "url": "https://github.com/webadderallorg/Recordly/releases/download/v$version/Recordly-windows-x64.exe#/dl.7z"
             }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt",
+            "regex": "(?m)^$sha256[ \\t]+$basename\\r?$"
         }
     }
 }
