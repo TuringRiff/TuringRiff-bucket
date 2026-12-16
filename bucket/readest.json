@@ -32,12 +32,14 @@
             "Readest"
         ]
     ],
-    "pre_uninstall": [
-        "$bucket = $install.bucket",
-        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-        "Remove-Junction \"$env:APPDATA\\com.bilingify.readest\"",
-        "Remove-Junction \"$env:LOCALAPPDATA\\com.bilingify.readest\""
-    ],
+    "uninstaller": {
+        "script": [
+            "$bucket = $install.bucket",
+            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "Remove-Junction \"$env:APPDATA\\com.bilingify.readest\"",
+            "Remove-Junction \"$env:LOCALAPPDATA\\com.bilingify.readest\""
+        ]
+    },
     "checkver": {
         "github": "https://github.com/readest/readest"
     },

@@ -17,11 +17,13 @@
             "Catime"
         ]
     ],
-    "pre_uninstall": [
-        "$bucket = $install.bucket",
-        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-        "Remove-Junction \"$env:LOCALAPPDATA\\Catime\""
-    ],
+    "uninstaller": {
+        "script": [
+            "$bucket = $install.bucket",
+            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "Remove-Junction \"$env:LOCALAPPDATA\\Catime\""
+        ]
+    },
     "checkver": "github",
     "autoupdate": {
         "url": "https://github.com/vladelaina/Catime/releases/download/v$version/catime_$version.exe#/catime.exe"

@@ -39,12 +39,14 @@
             "ZedG"
         ]
     ],
-    "pre_uninstall": [
-        "$bucket = $install.bucket",
-        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-        "Remove-Junction \"$env:APPDATA\\Zed\"",
-        "Remove-Junction \"$env:LOCALAPPDATA\\Zed\""
-    ],
+    "uninstaller": {
+        "script": [
+            "$bucket = $install.bucket",
+            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "Remove-Junction \"$env:APPDATA\\Zed\"",
+            "Remove-Junction \"$env:LOCALAPPDATA\\Zed\""
+        ]
+    },
     "checkver": "github",
     "autoupdate": {
         "architecture": {

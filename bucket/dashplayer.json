@@ -23,11 +23,13 @@
             "DashPlayer"
         ]
     ],
-    "pre_uninstall": [
-        "$bucket = $install.bucket",
-        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-        "Remove-Junction \"$env:AppData\\DashPlayer\""
-    ],
+    "uninstaller": {
+        "script": [
+            "$bucket = $install.bucket",
+            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "Remove-Junction \"$env:AppData\\DashPlayer\""
+        ]
+    },
     "checkver": {
         "script": [
             "$headers = @{ 'User-Agent' = 'Scoop' }",

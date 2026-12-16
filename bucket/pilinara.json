@@ -12,15 +12,15 @@
         }
     },
     "extract_dir": "PiliNara-Win",
+    "pre_install": [
+        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+        "New-PersistDirectory \"$env:APPDATA\\com.example\\PiliNara\" \"$persist_dir\\AppData\" -Migrate"
+    ],
     "shortcuts": [
         [
             "pilinara.exe",
             "PiliNara"
         ]
-    ],
-    "post_install": [
-        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-        "New-PersistDirectory \"$env:APPDATA\\com.example\\PiliNara\" \"$persist_dir\\AppData\" -Migrate"
     ],
     "uninstaller": {
         "script": [

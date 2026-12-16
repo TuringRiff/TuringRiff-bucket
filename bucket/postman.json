@@ -6,6 +6,7 @@
         "identifier": "Freeware",
         "url": "https://www.getpostman.com/licenses/postman_eula"
     },
+    "notes": "Close Postman before running 'scoop update postman' or 'scoop uninstall postman'.",
     "architecture": {
         "64bit": {
             "url": "https://dl.pstmn.io/download/12.41.1/Postman%20v12.41.1%20(x64).exe#/dl.7z",
@@ -27,12 +28,13 @@
             "Postman"
         ]
     ],
-    "pre_uninstall": [
-        "$bucket = $install.bucket",
-        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-        "Get-Process -Name 'Postman' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue",
-        "Remove-Junction \"$env:APPDATA\\Postman\""
-    ],
+    "uninstaller": {
+        "script": [
+            "$bucket = $install.bucket",
+            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "Remove-Junction \"$env:APPDATA\\Postman\""
+        ]
+    },
     "checkver": {
         "url": "https://dl.pstmn.io/changelog?channel=stable&platform=win64",
         "jsonpath": "$.changelog[0].name"
