@@ -45,6 +45,7 @@ function Get-ScoopHome {
         }
     } catch {
         # Ignore - fall through to well-known paths (CI often has Scoop installed but PATH not refreshed)
+        Write-Verbose "Could not resolve Scoop via 'scoop prefix scoop': $($_.Exception.Message)"
     }
 
     $roots = @()

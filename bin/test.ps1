@@ -4,7 +4,10 @@
 
 $pesterConfig = New-PesterConfiguration -Hashtable @{
     Run    = @{
-        Path     = "$PSScriptRoot/../Scoop-Bucket.Tests.ps1"
+        Path     = @(
+            "$PSScriptRoot/../Scoop-Bucket.Tests.ps1"
+            "$PSScriptRoot/../tests"
+        )
         PassThru = $true
     }
     Output = @{
