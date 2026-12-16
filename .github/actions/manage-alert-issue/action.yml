@@ -17,7 +17,7 @@ inputs:
     required: false
     default: ''
   state:
-    description: Desired alert state: 'open' (alert active) or 'closed' (resolved).
+    description: "Desired alert state: 'open' (alert active) or 'closed' (resolved)."
     required: true
   title:
     description: Issue title (used when state == 'open').
