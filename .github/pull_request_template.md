@@ -1,15 +1,8 @@
-<!-- Provide a general summary of your changes in the title above -->
-
-<!--
-  By opening this PR you confirm that you have searched for similar issues/PRs here already.
-  Failing to do so will most likely result in closing of this PR without any explanation.
-  It is also mandatory to open a relevant issue (either Package Request or Bug Report) for
-  discussion with the maintainers, before creating any new PR.
-  Read the contributing guide first to save both your and our time.
--->
+<!-- Provide a concise summary of your changes in the PR title (e.g. "app@1.2.3: Add manifest" or "app: Update to version 1.2.3"). -->
 
 Closes #XXXX
 <!-- or -->
 Relates to #XXXX
 
-- [ ] I have read the contributing section in the [README](https://github.com/TuringRiff/TuringRiff-bucket#contributing).
+- [ ] Read the contributing section in the [README](https://github.com/TuringRiff/TuringRiff-bucket#contributing) and searched existing issues/PRs.
+- [ ] Verified locally with `.\bin\lint.ps1` (and `.\bin\test.ps1` if Scoop + Pester are installed).

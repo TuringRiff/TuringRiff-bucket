@@ -48,9 +48,9 @@ body:
   attributes:
     label: Possible Solution
     description: Do you have some suggestions on a fix for the bug?
-    placeholder: I am experiencing a problem with X. I think Y should be happening but Z is actually happening.
+    placeholder: Optional suggestion for how to resolve the issue.
   validations:
-    required: true
+    required: false
 - type: textarea
   attributes:
     label: Scoop and Buckets Version
@@ -83,7 +83,7 @@ body:
       aria2-enabled          : True
       aria2-warning-enabled  : False
   validations:
-    required: true
+    required: false
 - type: textarea
   attributes:
     label: PowerShell Version
@@ -104,7 +104,7 @@ body:
       SerializationVersion           1.1.0.1
       WSManStackVersion              3.0
   validations:
-    required: true
+    required: false
 - type: textarea
   attributes:
     label: Additional Softwares

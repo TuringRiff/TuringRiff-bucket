@@ -14,6 +14,8 @@ on:
       - 'PSScriptAnalyzerSettings.psd1'
       - '.github/actions/**'
       - '.github/workflows/**'
+      - '.github/dependabot.yml'
+      - '.github/ISSUE_TEMPLATE/**'
   pull_request:
     paths:
       - 'bucket/**'
@@ -24,6 +26,8 @@ on:
       - 'PSScriptAnalyzerSettings.psd1'
       - '.github/actions/**'
       - '.github/workflows/**'
+      - '.github/dependabot.yml'
+      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
 
 concurrency:
@@ -34,6 +38,62 @@ permissions:
   contents: read
 
 jobs:
+  workflow-lint:
+    name: Workflow & YAML Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate YAML and embedded scripts
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, subprocess, tempfile, yaml
+
+          files = sorted(
+              glob.glob('.github/**/*.yml', recursive=True)
+              + glob.glob('.github/**/*.yaml', recursive=True)
+          )
+          for path in files:
+              with open(path, 'r', encoding='utf-8') as f:
+                  data = yaml.safe_load(f)
+              if not isinstance(data, dict):
+                  continue
+              step_lists = []
+              if isinstance(data.get('runs'), dict):
+                  step_lists.append(data['runs'].get('steps') or [])
+              if isinstance(data.get('jobs'), dict):
+                  for job in data['jobs'].values():
+                      if isinstance(job, dict):
+                          step_lists.append(job.get('steps') or [])
+              for steps in step_lists:
+                  for step in steps:
+                      if not isinstance(step, dict):
+                          continue
+                      uses = str(step.get('uses', ''))
+                      script = (step.get('with') or {}).get('script')
+                      if uses.startswith('actions/github-script') and script:
+                          with tempfile.NamedTemporaryFile('w', suffix='.js', encoding='utf-8') as jsf:
+                              jsf.write(f'(async () => {{\n{script}\n}})();\n')
+                              jsf.flush()
+                              subprocess.run(['node', '--check', jsf.name], check=True)
+          print(f'Validated {len(files)} YAML file(s) and embedded github-script JS.')
+          PY
+      - name: Run actionlint
+        shell: bash
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          url="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL "$url" -o "$tmp/actionlint.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $tmp/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp" actionlint
+          "$tmp/actionlint" -color
+
   lint:
     name: Lint
     runs-on: windows-latest
