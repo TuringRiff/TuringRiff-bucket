@@ -1055,7 +1055,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             [void]$sb.AppendLine('### Autoupdate hash extraction failures')
             [void]$sb.AppendLine('')
             foreach ($f in $hashFailures) {
-                [void]$sb.AppendLine("- $($f.App) [$($f.Arch)]: $($f.Reason) — $($f.HashUrl)")
+                [void]$sb.AppendLine("- $($f.App) [$($f.Arch)]: $($f.Reason) ($($f.HashUrl))")
             }
             [void]$sb.AppendLine('')
         }
