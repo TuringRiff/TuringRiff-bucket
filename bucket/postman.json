@@ -1,5 +1,5 @@
 {
-    "version": "12.41.1",
+    "version": "12.41.2",
     "description": "Complete API development environment.",
     "homepage": "https://www.getpostman.com/",
     "license": {
@@ -9,8 +9,8 @@
     "notes": "Close Postman before running 'scoop update postman' or 'scoop uninstall postman'.",
     "architecture": {
         "64bit": {
-            "url": "https://dl.pstmn.io/download/12.41.1/Postman%20v12.41.1%20(x64).exe#/dl.7z",
-            "hash": "sha1:d1649f3a45c1200e9726c95e9fc739b1299f7f60"
+            "url": "https://dl.pstmn.io/download/12.41.2/Postman%20v12.41.2%20(x64).exe#/dl.7z",
+            "hash": "sha1:3e7f881abe9dd00c01b024923c5ac36a2142d73e"
         }
     },
     "installer": {
