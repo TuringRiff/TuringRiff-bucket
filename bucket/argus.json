@@ -1,0 +1,69 @@
+{
+    "version": "0.8.0",
+    "description": "A modern task manager for Windows, built with Rust and GPUI Kit.",
+    "homepage": "https://argustask.com",
+    "license": "AGPL-3.0-or-later",
+    "notes": [
+        "Settings and history are persisted under '$persist_dir\\Roaming' and '$persist_dir\\Local' (linked from '%APPDATA%\\dev.argus.taskmanager' and '%LOCALAPPDATA%\\dev.argus.taskmanager') and removed by 'scoop uninstall -p argus'.",
+        "Exit Argus from the system tray before running 'scoop update argus' or 'scoop uninstall argus'.",
+        "The 'argus' shim is exposed on PATH (including 'argus --mcp' when AI access is enabled in Settings).",
+        "If you need the optional privileged service or Task Manager replacement, the system installer (or 'winget install Ray-lea.Argus') is recommended unless Scoop installs to an admin-only directory. With a standard user-writable Scoop copy, update the privileged service manually in Settings -> Permissions after upgrading, and uninstall the service and restore Task Manager before 'scoop uninstall argus'."
+    ],
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Ray-lea/Argus/releases/download/v0.8.0/Argus_0.8.0_x64.exe#/argus.exe",
+            "hash": "cb58ed8061b9457cd30c8088fac00eba2efef4f2d23942c8344169c26aae993b"
+        },
+        "arm64": {
+            "url": "https://github.com/Ray-lea/Argus/releases/download/v0.8.0/Argus_0.8.0_arm64.exe#/argus.exe",
+            "hash": "ab54b6219121f622f497afd58c12f42b5ad332bf41c4c1c3f46a0137874918cc"
+        }
+    },
+    "pre_install": [
+        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+        "New-PersistDirectory \"$env:APPDATA\\dev.argus.taskmanager\" \"$persist_dir\\Roaming\" -Migrate",
+        "New-PersistDirectory \"$env:LOCALAPPDATA\\dev.argus.taskmanager\" \"$persist_dir\\Local\" -Migrate"
+    ],
+    "bin": "argus.exe",
+    "shortcuts": [
+        [
+            "argus.exe",
+            "Argus"
+        ]
+    ],
+    "uninstaller": {
+        "script": [
+            "$bucket = $install.bucket",
+            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "Remove-Junction \"$env:APPDATA\\dev.argus.taskmanager\"",
+            "Remove-Junction \"$env:LOCALAPPDATA\\dev.argus.taskmanager\""
+        ]
+    },
+    "post_uninstall": [
+        "if ($cmd -eq 'uninstall') {",
+        "    $appRoot = \"*$([WildcardPattern]::Escape((Split-Path $dir)))\\*\"",
+        "    $runPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'",
+        "    $runCmd = (Get-ItemProperty -LiteralPath $runPath -Name 'Argus' -ErrorAction Ignore).'Argus'",
+        "    if ($runCmd -like $appRoot) {",
+        "        Remove-ItemProperty -LiteralPath $runPath -Name 'Argus' -Force -ErrorAction Ignore",
+        "        Remove-ItemProperty -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run' -Name 'Argus' -Force -ErrorAction Ignore",
+        "    }",
+        "}"
+    ],
+    "checkver": {
+        "github": "https://github.com/Ray-lea/Argus"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Ray-lea/Argus/releases/download/v$version/Argus_$version_x64.exe#/argus.exe"
+            },
+            "arm64": {
+                "url": "https://github.com/Ray-lea/Argus/releases/download/v$version/Argus_$version_arm64.exe#/argus.exe"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt"
+        }
+    }
+}
