@@ -30,7 +30,6 @@ Manifests are kept up to date by [Excavator](.github/workflows/excavator.yml) an
 - `excavator-failure`: hard failures in the `Excavate` job.
 - `detect-failure`: failures in the post-Excavator `detect-outdated` job.
 - `checkver-failure`: daily `checkver-health` errors or dead download URLs.
-- `deps-stale`: `ScoopInstaller/GithubActions` pinned commit is behind upstream `main`.
 
 Local checks (requires Scoop):
 

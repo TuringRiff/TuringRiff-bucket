@@ -30,7 +30,6 @@ scoop install TuringRiff-bucket/<应用名称>
 - `excavator-failure`：`Excavate` 任务硬失败。
 - `detect-failure`：Excavator 之后的 `detect-outdated` 漂移检测任务失败。
 - `checkver-failure`：每日 `checkver-health` 巡检错误或下载地址失效。
-- `deps-stale`：`ScoopInstaller/GithubActions` 固定的提交落后于上游 `main`。
 
 本地检查（需已安装 Scoop）：
 
