@@ -18,12 +18,10 @@
         }
     },
     "innosetup": true,
-    "installer": {
-        "script": [
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "New-PersistDirectory \"$env:APPDATA\\com.appshub\\Bettbox\" \"$persist_dir\\AppData\" -Migrate"
-        ]
-    },
+    "pre_install": [
+        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+        "New-PersistDirectory \"$env:APPDATA\\com.appshub\\Bettbox\" \"$persist_dir\\AppData\" -Migrate"
+    ],
     "shortcuts": [
         [
             "Bettbox.exe",
@@ -35,7 +33,10 @@
         "$procs = @(Get-Process -Name 'Bettbox', 'BettboxCore' -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or $_.Path -like $appRoot })",
         "if ($procs.Count -gt 0) {",
         "    Start-Process -FilePath \"$dir\\Bettbox.exe\" -ArgumentList '--exit' -WindowStyle Hidden",
-        "    Start-Sleep -Seconds 3",
+        "    for ($i = 0; $i -lt 15; $i++) {",
+        "        if (-not (Get-Process -Name 'Bettbox', 'BettboxCore' -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or $_.Path -like $appRoot })) { break }",
+        "        Start-Sleep -Milliseconds 200",
+        "    }",
         "    Get-Process -Name 'Bettbox', 'BettboxCore' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like $appRoot } | Stop-Process -Force -ErrorAction SilentlyContinue",
         "}",
         "$svc = Get-Service -Name 'BettboxHelperService' -ErrorAction SilentlyContinue",
@@ -83,6 +84,10 @@
             "arm64": {
                 "url": "https://github.com/appshubcc/Bettbox/releases/download/v$version/Bettbox-$version-windows-arm64-setup.exe"
             }
+        },
+        "hash": {
+            "url": "$baseurl/sha256sums.txt",
+            "regex": "(?m)^$sha256[ \\t]+$basename\\r?$"
         }
     }
 }
