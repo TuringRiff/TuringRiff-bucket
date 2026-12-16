@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
   pull-requests: write
 
 concurrency:
@@ -20,9 +21,16 @@ jobs:
   pullRequestHandler:
     name: PullRequestHandler
     runs-on: windows-latest
+    timeout-minutes: 20
+    # Restrict `/verify` to trusted maintainers: `issue_comment` runs in the
+    # base-repo context with write permissions and executes the PR manifest's
+    # `checkver.script` (arbitrary PowerShell).
     if: >-
       github.event_name == 'pull_request' ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/verify'))
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        startsWith(github.event.comment.body, '/verify') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

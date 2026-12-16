@@ -17,6 +17,7 @@ jobs:
   issueHandler:
     name: IssueHandler
     runs-on: windows-latest
+    timeout-minutes: 15
     if: >-
       github.event.action == 'opened' ||
       (github.event.action == 'labeled' && github.event.label.name == 'verify')

@@ -18,6 +18,7 @@ jobs:
   excavate:
     name: Excavate
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,18 +110,46 @@ jobs:
     needs: excavate
     if: always() && needs.excavate.result != 'cancelled'
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name || 'master' }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Setup Scoop (cached)
         uses: ./.github/actions/setup-scoop
 
+      # Excavator pushes with GITHUB_TOKEN do not trigger on: push CI, so
+      # validate manifest lint + Scoop JSON schema here before drift detection.
+      - name: Validate manifests (lint + schema)
+        id: validate
+        shell: pwsh
+        run: |
+          .\bin\lint.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $validatorDll = Join-Path $env:SCOOP_HOME 'supporting\validator\bin\Scoop.Validator.dll'
+          $schemaPath = (Join-Path $env:SCOOP_HOME 'schema.json') -replace '\\', '/'
+          Add-Type -Path $validatorDll
+          $validator = New-Object Scoop.Validator($schemaPath, $true)
+          $failed = @()
+          foreach ($file in (Get-ChildItem -LiteralPath '.\bucket' -Filter '*.json' | Sort-Object Name)) {
+            if (-not $validator.Validate($file.FullName)) {
+              $failed += $file.Name
+              Write-Host "Schema validation failed for $($file.Name):" -ForegroundColor Red
+              Write-Host $validator.ErrorsAsString -ForegroundColor Yellow
+            }
+          }
+          if ($failed.Count -gt 0) {
+            throw "Schema validation failed for: $($failed -join ', ')"
+          }
+          Write-Host 'Schema validation: all manifests passed.' -ForegroundColor Green
+
       - name: Detect residual outdated manifests
         id: detect
+        if: always() && steps.validate.outcome != 'cancelled' && steps.validate.outcome != 'skipped'
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -292,15 +321,19 @@ jobs:
       # closes every excavator-failure issue on success, so sharing the label made
       # a persistently broken detect step churn a brand-new issue every run.
       - name: Manage detect-failure issues
-        if: always() && (steps.detect.outcome == 'success' || steps.detect.outcome == 'failure' || failure())
+        if: always() && !cancelled() && (steps.detect.outcome == 'success' || steps.detect.outcome == 'failure' || failure())
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
+          VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
           DETECT_OUTCOME: ${{ steps.detect.outcome }}
         with:
           script: |
             const label = 'detect-failure';
-            const succeeded = process.env.DETECT_OUTCOME === 'success';
-            const failed = !succeeded;
+            const validateOutcome = process.env.VALIDATE_OUTCOME || '';
+            const detectOutcome = process.env.DETECT_OUTCOME || '';
+            const validateSucceeded = validateOutcome === 'success';
+            const detectSucceeded = detectOutcome === 'success';
+            const failed = !validateSucceeded || !detectSucceeded;
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
 
             try {
@@ -316,7 +349,7 @@ jobs:
                   repo: context.repo.repo,
                   name: label,
                   color: 'B60205',
-                  description: 'detect-outdated job could not verify manifest drift'
+                  description: 'detect-outdated job failed (manifest validation or drift check)'
                 });
               } catch (e) {
                 console.log('createLabel skipped:', e.message);
@@ -336,7 +369,7 @@ jobs:
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   issue_number: issue.number,
-                  body: `Resolved: detect-outdated completed successfully.\n\nRun: ${runUrl}`
+                  body: `Resolved: detect-outdated (manifest validation and drift check) completed successfully.\n\nRun: ${runUrl}`
                 });
                 await github.rest.issues.update({
                   owner: context.repo.owner,
@@ -350,16 +383,31 @@ jobs:
               return;
             }
 
+            const details = [];
+            const repro = [];
+            if (!validateSucceeded) {
+              details.push(
+                validateOutcome === 'failure'
+                  ? '- **Manifest validation (lint + Scoop schema)** failed (likely introduced by an Excavator auto-update commit that bypassed `on: push` CI).'
+                  : `- **Manifest validation** did not run (outcome: \`${validateOutcome || 'unknown'}\`, likely Scoop setup or checkout failure).`
+              );
+              repro.push('.\\bin\\lint.ps1', '.\\bin\\test.ps1');
+            }
+            if (!detectSucceeded) {
+              details.push('- **Drift detection (`detect-outdated.ps1`)** failed or did not run, so residual manifest drift could not be verified.');
+              repro.push('.\\bin\\detect-outdated.ps1 -Dir .\\bucket');
+            }
+
             const body = [
-              'The **detect-outdated** job failed, so residual manifest drift could not be verified.',
+              'The **detect-outdated** job failed:',
               '',
-              'While this is failing, `manifest-outdated` issues are not being opened or closed — treat the bucket drift state as unknown.',
+              ...details,
               '',
               `Actions run: ${runUrl}`,
               '',
               '### Reproduce locally',
               '```powershell',
-              '.\\bin\\detect-outdated.ps1 -Dir .\\bucket',
+              ...repro,
               '```'
             ].join('\n');
 

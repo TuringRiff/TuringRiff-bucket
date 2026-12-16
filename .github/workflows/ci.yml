@@ -37,6 +37,7 @@ jobs:
   lint:
     name: Lint
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,6 +69,7 @@ jobs:
   test:
     name: Test
     runs-on: windows-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -78,9 +80,6 @@ jobs:
     steps:
       - name: Checkout Bucket
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Need at least 2 commits to properly gather changed files for linting
-          fetch-depth: 2
       - name: Checkout Scoop
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,6 +91,11 @@ jobs:
           modules-to-cache: BuildHelpers, Pester
           shell: ${{ matrix.shell }}
       - name: Run tests
+        env:
+          # Scoop's Import-Bucket-Tests.ps1 only validates files from the single
+          # HEAD commit when CI=true, silently skipping earlier commits in
+          # multi-commit pushes/PRs. Force full-bucket schema validation (~200ms).
+          CI: 'false'
         run: |
           $env:SCOOP_HOME="$(Convert-Path '.\scoop_core')"
           .\bin\test.ps1
