@@ -24,7 +24,7 @@
     },
     "shortcuts": [
         [
-            "app/Postman.exe",
+            "app\\Postman.exe",
             "Postman"
         ]
     ],

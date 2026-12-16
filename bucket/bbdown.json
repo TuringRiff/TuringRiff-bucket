@@ -46,17 +46,6 @@
         "}"
     ],
     "bin": "BBDown.exe",
-    "pre_uninstall": [
-        "if (!(Test-Path -LiteralPath $persist_dir)) {",
-        "    New-Item -ItemType Directory -Path $persist_dir -Force | Out-Null",
-        "}",
-        "foreach ($name in 'BBDown.archives', 'BBDown.config', 'BBDown.data', 'BBDownApp.data', 'BBDownTV.data', 'BBDownSubscriptions.json', 'BBDownSubscriptions.history.json', 'BBDownSubscriptions.directories.json') {",
-        "    $source = Join-Path $dir $name",
-        "    if (Test-Path -LiteralPath $source -PathType Leaf) {",
-        "        [System.IO.File]::WriteAllBytes((Join-Path $persist_dir $name), [System.IO.File]::ReadAllBytes($source))",
-        "    }",
-        "}"
-    ],
     "persist": [
         "BBDown.archives",
         "BBDown.config",
@@ -67,6 +56,22 @@
         "BBDownSubscriptions.history.json",
         "BBDownSubscriptions.directories.json",
         "Download"
+    ],
+    "pre_uninstall": [
+        "if (-not $purge) {",
+        "    if (!(Test-Path -LiteralPath $persist_dir)) {",
+        "        New-Item -ItemType Directory -Path $persist_dir -Force | Out-Null",
+        "    }",
+        "    foreach ($name in 'BBDown.archives', 'BBDown.config', 'BBDown.data', 'BBDownApp.data', 'BBDownTV.data', 'BBDownSubscriptions.json', 'BBDownSubscriptions.history.json', 'BBDownSubscriptions.directories.json') {",
+        "        $source = Join-Path $dir $name",
+        "        if (Test-Path -LiteralPath $source -PathType Leaf) {",
+        "            $dest = Join-Path $persist_dir $name",
+        "            $tmp = \"$dest.tmp\"",
+        "            [System.IO.File]::Copy($source, $tmp, $true)",
+        "            Move-Item -LiteralPath $tmp -Destination $dest -Force",
+        "        }",
+        "    }",
+        "}"
     ],
     "checkver": "github",
     "autoupdate": {

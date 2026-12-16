@@ -33,7 +33,7 @@
     "checkver": {
         "script": [
             "$headers = @{ 'User-Agent' = 'Scoop' }",
-            "$token = Get-GitHubToken",
+            "$token = if (Get-Command Get-GitHubToken -ErrorAction SilentlyContinue) { Get-GitHubToken }",
             "if ($token) { $headers['Authorization'] = \"Bearer $token\" }",
             "$releases = try { Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/Starfallan/PiliNara/releases?per_page=30' } catch { return }",
             "$release = $releases | Where-Object { -not $_.draft -and -not $_.prerelease -and ($_.assets.name -match '^PiliNara_windows_[^_]+_x64_portable\\.zip$') } | Select-Object -First 1",
