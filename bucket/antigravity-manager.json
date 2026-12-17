@@ -1,6 +1,6 @@
 {
     "##": "autoupdate.hash queries releases/tags/v$version directly because frequent v*-beta.* and am-v* releases in the same repo can push the latest stable desktop release past Scoop's default /releases (top 30) window, and upstream publishes no checksum file for Antigravity.Tools_*_x64-setup.exe.",
-    "version": "5.0.6",
+    "version": "5.0.7",
     "description": "Antigravity account manager and switching tool.",
     "homepage": "https://github.com/lbjlaq/Antigravity-Manager",
     "license": "CC-BY-NC-SA-4.0",
@@ -10,8 +10,8 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/lbjlaq/Antigravity-Manager/releases/download/v5.0.6/Antigravity.Tools_5.0.6_x64-setup.exe#/dl.7z",
-            "hash": "98ba579c358c3a08af08381ba906c332c944f935d939c2e05ad1dc3a4ddf027e"
+            "url": "https://github.com/lbjlaq/Antigravity-Manager/releases/download/v5.0.7/Antigravity.Tools_5.0.7_x64-setup.exe#/dl.7z",
+            "hash": "142c5c5610d5140e964a2852f745606e8869ea9eba386e9ea665d8a051de5ddb"
         }
     },
     "post_install": "Remove-Item \"$dir\\`$PLUGINSDIR\" -Force -Recurse -ErrorAction SilentlyContinue",
