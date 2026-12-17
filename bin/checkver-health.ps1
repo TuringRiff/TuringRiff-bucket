@@ -169,70 +169,6 @@ function New-HealthHttpClient {
     return $client
 }
 
-function Test-Url {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string] $Url,
-
-        [int] $TimeoutSeconds = 10,
-
-        [System.Net.Http.HttpClient] $Client
-    )
-
-    $clean = ($Url -split '#/')[0]
-    if ($clean -notmatch '^https?://') {
-        return [pscustomobject]@{ Url = $Url; Ok = $false; Status = 'unsupported'; Detail = 'Not an http(s) URL' }
-    }
-
-    $ownsClient = ($null -eq $Client)
-    if ($ownsClient) {
-        $Client = New-HealthHttpClient -TimeoutSeconds $TimeoutSeconds
-    }
-
-    try {
-        foreach ($method in @([System.Net.Http.HttpMethod]::Head, [System.Net.Http.HttpMethod]::Get)) {
-            for ($attempt = 0; $attempt -lt 2; $attempt++) {
-                $request = [System.Net.Http.HttpRequestMessage]::new($method, $clean)
-                $response = $null
-                try {
-                    $response = $Client.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-                    $status = [int]$response.StatusCode
-                    if ($status -ge 200 -and $status -lt 400) {
-                        return [pscustomobject]@{ Url = $Url; Ok = $true; Status = $status; Detail = '' }
-                    }
-                    # Some CDNs/object stores reject HEAD with 403/405/501; fall back to GET.
-                    if ($method -eq [System.Net.Http.HttpMethod]::Head -and $status -in @(403, 405, 501)) {
-                        break
-                    }
-                    # Retry once on transient server/rate-limit errors before failing.
-                    if (($status -eq 429 -or $status -ge 500) -and $attempt -eq 0) {
-                        Start-Sleep -Milliseconds 500
-                        continue
-                    }
-                    return [pscustomobject]@{ Url = $Url; Ok = $false; Status = $status; Detail = '' }
-                } catch {
-                    if ($attempt -eq 0) {
-                        Start-Sleep -Milliseconds 500
-                        continue
-                    }
-                    if ($method -eq [System.Net.Http.HttpMethod]::Get) {
-                        return [pscustomobject]@{ Url = $Url; Ok = $false; Status = 'Error'; Detail = $_.Exception.Message }
-                    }
-                } finally {
-                    if ($null -ne $response) { $response.Dispose() }
-                    $request.Dispose()
-                }
-            }
-        }
-    } finally {
-        if ($ownsClient -and $null -ne $Client) {
-            $Client.Dispose()
-        }
-    }
-
-    return [pscustomobject]@{ Url = $Url; Ok = $false; Status = 'Error'; Detail = 'HEAD and GET requests failed' }
-}
-
 # Probes a batch of URLs concurrently using HttpClient.SendAsync (native to both
 # Windows PowerShell 5.1 and PowerShell 7+, no runspace serialization overhead).
 # Runs HEAD in bounded waves, then falls back to GET or single retry only for
@@ -456,15 +392,19 @@ function Format-ExtractedHash {
 
     if ([string]::IsNullOrWhiteSpace($Hash)) { return $null }
     $normalized = $Hash.Trim().ToLowerInvariant()
-    if ($normalized.StartsWith('sha256:')) {
-        $normalized = $normalized.Substring(7)
+    $prefix = ''
+    if ($normalized -match '^(md5|sha1|sha256|sha512):(.+)$') {
+        $prefix = $Matches[1]
+        $normalized = $Matches[2]
     }
 
+    if ($normalized -notmatch '^[a-f0-9]+$') { return $null }
+
     switch ($normalized.Length) {
-        32 { return "md5:$normalized" }
-        40 { return "sha1:$normalized" }
-        64 { return $normalized }
-        128 { return "sha512:$normalized" }
+        32 { if ($prefix -and $prefix -ne 'md5') { return $null }; return "md5:$normalized" }
+        40 { if ($prefix -and $prefix -ne 'sha1') { return $null }; return "sha1:$normalized" }
+        64 { if ($prefix -and $prefix -ne 'sha256') { return $null }; return $normalized }
+        128 { if ($prefix -and $prefix -ne 'sha512') { return $null }; return "sha512:$normalized" }
         default { return $null }
     }
 }
@@ -480,8 +420,12 @@ function Resolve-ScoopSubstitution {
         [switch] $RegexEscape
     )
 
+    # Sort keys longest-first so shorter prefixes ($url, $basename) cannot
+    # corrupt longer tokens ($urlNoExt, $basenameNoExt) under randomized
+    # .NET Core hashtable iteration order.
     $result = $InputText
-    foreach ($key in $Substitutions.Keys) {
+    $orderedKeys = @($Substitutions.Keys | Sort-Object { ([string]$_).Length } -Descending)
+    foreach ($key in $orderedKeys) {
         $val = $Substitutions[$key]
         if ($null -eq $val) { continue }
         $replacement = if ($RegexEscape) { [regex]::Escape([string]$val) } else { [string]$val }

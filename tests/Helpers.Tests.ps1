@@ -274,16 +274,21 @@ Describe 'bin/checkver-health.ps1' {
     }
 
     Context 'Format-ExtractedHash' {
-        It 'normalizes sha256 prefixes and maps md5, sha1, sha256, and sha512 lengths while rejecting invalid lengths' {
+        It 'normalizes algorithm prefixes, maps md5/sha1/sha256/sha512 lengths, and rejects non-hex or mismatched prefixes' {
             $md5 = '0123456789ABCDEF0123456789ABCDEF'
             $sha1 = '0123456789ABCDEF0123456789ABCDEF01234567'
             $sha256 = 'A' * 64
             $sha512 = 'B' * 128
 
             Format-ExtractedHash -Hash $md5 | Should -Be "md5:$($md5.ToLowerInvariant())"
+            Format-ExtractedHash -Hash "MD5:$md5" | Should -Be "md5:$($md5.ToLowerInvariant())"
             Format-ExtractedHash -Hash $sha1 | Should -Be "sha1:$($sha1.ToLowerInvariant())"
+            Format-ExtractedHash -Hash "sha1:$sha1" | Should -Be "sha1:$($sha1.ToLowerInvariant())"
             Format-ExtractedHash -Hash "  SHA256:$sha256  " | Should -Be $sha256.ToLowerInvariant()
             Format-ExtractedHash -Hash $sha512 | Should -Be "sha512:$($sha512.ToLowerInvariant())"
+            Format-ExtractedHash -Hash "SHA512:$sha512" | Should -Be "sha512:$($sha512.ToLowerInvariant())"
+            Format-ExtractedHash -Hash ('z' * 64) | Should -BeNullOrEmpty
+            Format-ExtractedHash -Hash "sha512:$sha256" | Should -BeNullOrEmpty
             Format-ExtractedHash -Hash 'not-a-hash' | Should -BeNullOrEmpty
             Format-ExtractedHash -Hash '' | Should -BeNullOrEmpty
         }
@@ -341,6 +346,10 @@ Describe 'bin/checkver-health.ps1' {
             $subs['$baseurl'] | Should -Be 'https://example.com/releases/v1.2.3'
             $subs['$basename'] | Should -Be 'App Setup+x64.exe'
             $subs['$basenameNoExt'] | Should -Be 'App Setup+x64'
+
+            # Longest-key-first substitution prevents $url/$basename from corrupting $urlNoExt/$basenameNoExt
+            Resolve-ScoopSubstitution -InputText '$urlNoExt.sha256|$basenameNoExt.txt' -Substitutions $subs |
+                Should -Be 'https://example.com/releases/v1.2.3/App%20Setup+x64.sha256|App Setup+x64.txt'
         }
     }
 
@@ -409,6 +418,41 @@ Describe 'bin/checkver-health.ps1' {
             $res['ftp://example.com/file.zip'].Ok | Should -BeFalse
             $res['ftp://example.com/file.zip'].Status | Should -Be 'unsupported'
         }
+    }
+}
+
+Describe 'PowerShell script encoding hygiene' {
+    It 'keeps all repository .ps1 files pure ASCII with CRLF endings and no UTF-8 BOM' {
+        $psFiles = @(
+            Get-ChildItem -LiteralPath $script:RepoRoot -Filter '*.ps1' -File
+            foreach ($dirName in @('bin', 'scripts', 'tests')) {
+                $sub = Join-Path $script:RepoRoot $dirName
+                if (Test-Path -LiteralPath $sub -PathType Container) {
+                    Get-ChildItem -LiteralPath $sub -Filter '*.ps1' -File -Recurse
+                }
+            }
+        ) | Sort-Object FullName -Unique
+
+        $violations = [System.Collections.Generic.List[string]]::new()
+        foreach ($f in $psFiles) {
+            $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+            if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+                $violations.Add("$($f.Name): has UTF-8 BOM")
+            }
+            for ($i = 0; $i -lt $bytes.Length; $i++) {
+                if ($bytes[$i] -gt 0x7F) {
+                    $violations.Add("$($f.Name): non-ASCII byte 0x$($bytes[$i].ToString('X2')) at offset $i")
+                    break
+                }
+            }
+            $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+            $withoutCrlf = $text -replace "`r`n", ''
+            if ($withoutCrlf.Contains("`n") -or $withoutCrlf.Contains("`r")) {
+                $violations.Add("$($f.Name): contains non-CRLF line endings")
+            }
+        }
+
+        $violations | Should -BeNullOrEmpty
     }
 }
 

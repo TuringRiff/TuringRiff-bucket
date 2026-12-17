@@ -158,6 +158,20 @@ runs:
             return;
           }
 
+          const MAX_ISSUE_BODY_CHARS = 65000;
+          const TRUNCATION_NOTICE = '\n\n---\n_Output truncated to fit GitHub issue body limit; see the Actions run log/artifact for the full report._';
+          const buildBody = (rawBody, fp) => {
+            const cleaned = rawBody.replace(/\r?\n*<!--\s*alert-fingerprint:[^\r\n]*?-->\s*$/m, '').trimEnd();
+            const safeFp = fp ? fp.replace(/-->/g, '-- >') : '';
+            const footer = safeFp ? `\n\n${markerPrefix}${safeFp}${markerSuffix}\n` : '\n';
+            const budget = MAX_ISSUE_BODY_CHARS - footer.length;
+            if (cleaned.length <= budget) {
+              return `${cleaned}${footer}`;
+            }
+            const sliceBudget = Math.max(0, budget - TRUNCATION_NOTICE.length);
+            return `${cleaned.slice(0, sliceBudget).trimEnd()}${TRUNCATION_NOTICE}${footer}`;
+          };
+
           let body = process.env.ALERT_BODY || '';
           if (bodyFile) {
             try {
@@ -166,12 +180,7 @@ runs:
               console.log(`body_file "${bodyFile}" could not be read (${e.message}); falling back to body input.`);
             }
           }
-          if (fingerprint) {
-            // Strip any caller-provided marker and append a canonical one at the end.
-            const cleanBody = body.replace(/\r?\n*<!--\s*alert-fingerprint:[^\r\n]*?-->\s*$/m, '').trimEnd();
-            const safeFingerprint = fingerprint.replace(/-->/g, '-- >');
-            body = `${cleanBody}\n\n${markerPrefix}${safeFingerprint}${markerSuffix}\n`;
-          }
+          body = buildBody(body, fingerprint);
 
           if (openIssues.length > 0) {
             const [primary, ...duplicates] = openIssues;
