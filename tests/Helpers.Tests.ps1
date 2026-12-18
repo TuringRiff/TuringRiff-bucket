@@ -25,16 +25,17 @@ Describe 'scripts/utils.ps1' {
     }
 
     Context 'Resolve-NormalizedPath' {
-        It 'strips trailing separators and device prefixes while preserving drive roots' {
+        It 'strips trailing separators and device prefixes (including UNC) while preserving drive roots' {
             Resolve-NormalizedPath -Path 'C:\' | Should -Be 'C:\'
             Resolve-NormalizedPath -Path 'C:\Foo\Bar\' | Should -Be 'C:\Foo\Bar'
             Resolve-NormalizedPath -Path '\\?\C:\Foo\Bar\' | Should -Be 'C:\Foo\Bar'
+            Resolve-NormalizedPath -Path '\\?\UNC\Server\Share\Folder\' | Should -Be '\\Server\Share\Folder'
             Resolve-NormalizedPath -Path 'C:\Foo\..\Bar\' | Should -Be 'C:\Bar'
         }
     }
 
     Context 'Copy-DirectoryMerge' {
-        It 'migrates hidden files and merges into existing subdirectories without overwriting persisted files' {
+        It 'migrates hidden files non-destructively and merges into existing subdirectories without overwriting persisted files' {
             $src = Join-Path $script:TestRoot 'src'
             $dst = Join-Path $script:TestRoot 'dst'
             New-Item -Path (Join-Path $src 'sub'), (Join-Path $src '.hiddenDir'), (Join-Path $dst 'sub') -ItemType Directory -Force | Out-Null
@@ -52,6 +53,9 @@ Describe 'scripts/utils.ps1' {
             $unmigrated = Copy-DirectoryMerge -SourcePath $src -DestinationPath $dst
 
             $unmigrated | Should -BeFalse
+            # Source files stay intact until New-PersistDirectory commits the junction swap
+            Test-Path -LiteralPath (Join-Path $src 'normal.txt') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $src '.hiddenDir\secret.txt') | Should -BeTrue
             [System.IO.File]::ReadAllText((Join-Path $dst 'normal.txt')) | Should -Be 'from-src'
             [System.IO.File]::ReadAllText((Join-Path $dst '.hidden.txt')) | Should -Be 'hidden-src'
             [System.IO.File]::ReadAllText((Join-Path $dst '.hiddenDir\secret.txt')) | Should -Be 'secret'
@@ -60,18 +64,34 @@ Describe 'scripts/utils.ps1' {
             [System.IO.File]::ReadAllText((Join-Path $dst 'sub\keep.txt')) | Should -Be 'dst-keep'
         }
 
-        It 'reports unresolved conflict when a file and directory collide by name' {
+        It 'reports unresolved conflict without leaving source half-moved when a later entry collides' {
             $src = Join-Path $script:TestRoot 'src_conflict'
             $dst = Join-Path $script:TestRoot 'dst_conflict'
-            New-Item -Path (Join-Path $src 'clash'), $dst -ItemType Directory -Force | Out-Null
-            [System.IO.File]::WriteAllText((Join-Path $src 'clash\inside.txt'), 'data')
-            [System.IO.File]::WriteAllText((Join-Path $dst 'clash'), 'existing-file')
+            New-Item -Path (Join-Path $src '00_first_sub'), (Join-Path $src 'zz_clash'), $dst -ItemType Directory -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $src '00_first_sub\early.txt'), 'early-data')
+            [System.IO.File]::WriteAllText((Join-Path $src 'zz_clash\inside.txt'), 'data')
+            [System.IO.File]::WriteAllText((Join-Path $dst 'zz_clash'), 'existing-file')
 
             $unmigrated = Copy-DirectoryMerge -SourcePath $src -DestinationPath $dst -WarningAction SilentlyContinue
 
             $unmigrated | Should -BeTrue
-            Test-Path -LiteralPath (Join-Path $src 'clash\inside.txt') | Should -BeTrue
-            [System.IO.File]::ReadAllText((Join-Path $dst 'clash')) | Should -Be 'existing-file'
+            Test-Path -LiteralPath (Join-Path $src '00_first_sub\early.txt') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $src 'zz_clash\inside.txt') | Should -BeTrue
+            [System.IO.File]::ReadAllText((Join-Path $dst 'zz_clash')) | Should -Be 'existing-file'
+        }
+
+        It 'detects nested junctions inside new subdirectories instead of moving them wholesale' {
+            $src = Join-Path $script:TestRoot 'src_nested_junc'
+            $dst = Join-Path $script:TestRoot 'dst_nested_junc'
+            $extTarget = Join-Path $script:TestRoot 'external_target'
+            New-Item -Path (Join-Path $src 'level1\level2'), $dst, $extTarget -ItemType Directory -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $extTarget 'protected.txt'), 'do-not-touch')
+            New-Item -ItemType Junction -Path (Join-Path $src 'level1\level2\linked') -Target $extTarget | Out-Null
+
+            $unmigrated = Copy-DirectoryMerge -SourcePath $src -DestinationPath $dst -WarningAction SilentlyContinue
+
+            $unmigrated | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $extTarget 'protected.txt') | Should -BeTrue
         }
     }
 
@@ -125,6 +145,34 @@ Describe 'scripts/utils.ps1' {
 
             { New-PersistDirectory $dataDir $persistDir -Migrate -WarningAction SilentlyContinue } | Should -Throw '*unresolved conflicts*'
             Test-Path -LiteralPath (Join-Path $dataDir 'item\keep.txt') | Should -BeTrue
+        }
+
+        It 'unlinks nested junctions safely without deleting their external target contents when -Migrate is omitted' {
+            $externalDir = Join-Path $script:TestRoot 'ExternalImportant'
+            $dataDir = Join-Path $script:TestRoot 'AppData\NonMigrateApp'
+            $persistDir = Join-Path $script:TestRoot 'persist\NonMigrateApp'
+            New-Item -Path $externalDir, (Join-Path $dataDir 'sub'), $persistDir -ItemType Directory -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $externalDir 'must-survive.txt'), 'alive')
+            New-Item -ItemType Junction -Path (Join-Path $dataDir 'sub\nested_link') -Target $externalDir | Out-Null
+
+            New-PersistDirectory $dataDir $persistDir
+
+            (Get-Item -LiteralPath $dataDir -Force).LinkType | Should -Be 'Junction'
+            Test-Path -LiteralPath (Join-Path $externalDir 'must-survive.txt') | Should -BeTrue
+        }
+
+        It 'refuses to overwrite a regular file at dataPath or overlapping data/persist paths' {
+            $fileAsData = Join-Path $script:TestRoot 'AppData\unexpected_file'
+            $persistDir = Join-Path $script:TestRoot 'persist\FileCollision'
+            New-Item -Path (Split-Path $fileAsData -Parent) -ItemType Directory -Force | Out-Null
+            [System.IO.File]::WriteAllText($fileAsData, 'user-file')
+
+            { New-PersistDirectory $fileAsData $persistDir -Migrate } | Should -Throw '*regular file*'
+            [System.IO.File]::ReadAllText($fileAsData) | Should -Be 'user-file'
+
+            $outer = Join-Path $script:TestRoot 'OverlapRoot'
+            $inner = Join-Path $outer 'nested'
+            { New-PersistDirectory $outer $inner -Migrate } | Should -Throw '*must not overlap*'
         }
     }
 
@@ -496,45 +544,78 @@ Describe 'bin/lint.ps1' {
         @(Test-ScoopManifest -Path $path) | Should -BeNullOrEmpty
     }
 
-    It 'rejects BOM, LF-only endings, out-of-order keys, forward-slash shortcuts, unguarded Get-GitHubToken, and Set-Content JSON writes' {
-        $path = Join-Path $script:LintRoot 'bad.json'
-        $content = @(
-            '{',
-            '    "version": "1.0.0",',
-            '    "description": "Bad app",',
-            '    "homepage": "https://example.com",',
-            '    "license": "MIT",',
-            '    "url": "https://example.com/app.zip",',
-            '    "pre_install": [',
-            '        "Set-Content -Path \"$dir\\settings.json\" -Value ''{}''"',
-            '    ],',
-            '    "shortcuts": [',
-            '        [',
-            '            "app/demo.exe",',
-            '            "Demo"',
-            '        ]',
-            '    ],',
-            '    "pre_uninstall": [',
-            '        "if ($true) {"',
-            '    ],',
-            '    "persist": "settings.json",',
-            '    "checkver": {',
-            '        "script": [',
-            '            "$token = Get-GitHubToken"',
-            '        ]',
-            '    }',
-            '}'
-        ) -join "`n"
-        [System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($true))
+        It 'rejects BOM, LF-only endings, out-of-order keys, forward-slash shortcuts, unguarded Get-GitHubToken, and Set-Content JSON writes' {
+            $path = Join-Path $script:LintRoot 'bad.json'
+            $content = @(
+                '{',
+                '    "version": "1.0.0",',
+                '    "description": "Bad app",',
+                '    "homepage": "https://example.com",',
+                '    "license": "MIT",',
+                '    "url": "https://example.com/app.zip",',
+                '    "pre_install": [',
+                '        "Set-Content -Path \"$dir\\settings.json\" -Value ''{}''"',
+                '    ],',
+                '    "shortcuts": [',
+                '        [',
+                '            "app/demo.exe",',
+                '            "Demo"',
+                '        ]',
+                '    ],',
+                '    "pre_uninstall": [',
+                '        "if ($true) {"',
+                '    ],',
+                '    "persist": "settings.json",',
+                '    "checkver": {',
+                '        "script": [',
+                '            "$token = Get-GitHubToken"',
+                '        ]',
+                '    }',
+                '}'
+            ) -join "`n"
+            [System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($true))
 
-        $errs = @(Test-ScoopManifest -Path $path)
+            $errs = @(Test-ScoopManifest -Path $path)
 
-        ($errs -join "`n") | Should -Match 'UTF-8 BOM'
-        ($errs -join "`n") | Should -Match 'non-CRLF'
-        ($errs -join "`n") | Should -Match 'out of Scoop standard order'
-        ($errs -join "`n") | Should -Match 'forward slashes'
-        ($errs -join "`n") | Should -Match 'syntax error'
-        ($errs -join "`n") | Should -Match 'Get-GitHubToken'
-        ($errs -join "`n") | Should -Match 'Set-Content'
+            ($errs -join "`n") | Should -Match 'UTF-8 BOM'
+            ($errs -join "`n") | Should -Match 'non-CRLF'
+            ($errs -join "`n") | Should -Match 'out of Scoop standard order'
+            ($errs -join "`n") | Should -Match 'forward slashes'
+            ($errs -join "`n") | Should -Match 'syntax error'
+            ($errs -join "`n") | Should -Match 'Get-GitHubToken'
+            ($errs -join "`n") | Should -Match 'Set-Content'
+        }
+    }
+
+Describe 'bin/auto-pr.ps1' {
+    It 'binds positional argument 0 to -App while keeping -Upstream defaulted to this repository' {
+        $fakeRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("scoop_autopr_test_" + [guid]::NewGuid().ToString('N'))
+        $fakeHome = Join-Path $fakeRoot 'apps\scoop\current'
+        New-Item -Path (Join-Path $fakeHome 'bin') -ItemType Directory -Force | Out-Null
+        $captureFile = Join-Path $fakeRoot 'captured.json'
+        $stubAutoPr = @(
+            'param($Upstream, $OriginBranch, $App, $CommitMessageFormat, $Dir, [switch]$Push, [switch]$Request, [switch]$Help, [string[]]$SpecialSnowflakes, [switch]$SkipUpdated, [switch]$ThrowError)'
+            '$payload = [ordered]@{ Upstream = $Upstream; OriginBranch = $OriginBranch; App = $App; Push = [bool]$Push } | ConvertTo-Json -Compress'
+            "[System.IO.File]::WriteAllText('$($captureFile.Replace("'", "''"))', `$payload, [System.Text.UTF8Encoding]::new(`$false))"
+        ) -join "`r`n"
+        Write-Utf8NoBom -Path (Join-Path $fakeHome 'bin\checkver.ps1') -Content '# stub'
+        Write-Utf8NoBom -Path (Join-Path $fakeHome 'bin\auto-pr.ps1') -Content $stubAutoPr
+
+        $savedHome = $env:SCOOP_HOME
+        $savedScoop = $env:SCOOP
+        try {
+            $env:SCOOP_HOME = $fakeHome
+            $env:SCOOP = $fakeRoot
+            & (Join-Path $script:RepoRoot 'bin\auto-pr.ps1') -Push 'litemonitor'
+            $captured = Get-Content -LiteralPath $captureFile -Raw | ConvertFrom-Json
+            $captured.App | Should -Be 'litemonitor'
+            $captured.Upstream | Should -Be 'TuringRiff/TuringRiff-bucket:master'
+            $captured.Push | Should -BeTrue
+        } finally {
+            $env:SCOOP_HOME = $savedHome
+            $env:SCOOP = $savedScoop
+            Remove-Item -LiteralPath $fakeRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
+

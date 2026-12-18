@@ -15,4 +15,11 @@ $pesterConfig = New-PesterConfiguration -Hashtable @{
     }
 }
 $result = Invoke-Pester -Configuration $pesterConfig
-exit $result.FailedCount
+if ($null -eq $result -or
+    $result.Result -ne 'Passed' -or
+    $result.FailedCount -gt 0 -or
+    $result.FailedBlocksCount -gt 0 -or
+    $result.FailedContainersCount -gt 0) {
+    exit 1
+}
+exit 0

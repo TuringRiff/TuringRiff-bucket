@@ -2,10 +2,13 @@
 # Usage: .\bin\auto-pr.ps1 [-Push | -Request] [-Upstream <user>/<repo>:<branch>] [app]
 #Requires -Version 5.1
 
+[CmdletBinding(PositionalBinding = $false)]
 param(
+    [Parameter(Position = 0)]
+    [String] $App = '*',
+
     [String] $Upstream = 'TuringRiff/TuringRiff-bucket:master',
     [String] $OriginBranch = 'master',
-    [String] $App = '*',
     [String] $CommitMessageFormat = '<app>: Update to version <version>',
 
     [String] $Dir = (Join-Path $PSScriptRoot '..\bucket'),
@@ -18,10 +21,7 @@ param(
     [Switch] $ThrowError
 )
 
-if ($args.Count -gt 0) {
-    throw "Unexpected argument(s): $($args -join ' ')."
-}
-
+$global:LASTEXITCODE = 0
 . "$PSScriptRoot\_forward-dir.ps1"
 $null = Initialize-ScoopEnvironment
 
@@ -30,3 +30,6 @@ $PSBoundParameters.GetEnumerator() | ForEach-Object { $params[$_.Key] = $_.Value
 $params['Dir'] = $Dir
 $params['Upstream'] = $Upstream
 & "$env:SCOOP_HOME/bin/auto-pr.ps1" @params
+if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}

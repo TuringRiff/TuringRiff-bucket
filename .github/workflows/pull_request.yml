@@ -10,30 +10,41 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
-
-concurrency:
-  group: pr-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
 
 jobs:
   pullRequestHandler:
     name: PullRequestHandler
     runs-on: windows-latest
     timeout-minutes: 20
-    # Restrict `/verify` to trusted maintainers: `issue_comment` runs in the
-    # base-repo context with write permissions and executes the PR manifest's
-    # `checkver.script` (arbitrary PowerShell).
+    # 1. Skip `pull_request` from forks (`GITHUB_TOKEN` is read-only there, so
+    #    upstream PR.psm1 cannot comment and exits 0 without running checks).
+    # 2. Restrict `/verify` to trusted maintainers: `issue_comment` runs in the
+    #    base-repo context with write permissions and executes the PR manifest's
+    #    `checkver.script` (arbitrary PowerShell).
+    # 3. Job-level concurrency prevents ordinary PR comments (whose `if:` is
+    #    false) from entering `pr-<N>` and cancelling an active verification.
     if: >-
-      github.event_name == 'pull_request' ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork) ||
       (github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
-        startsWith(github.event.comment.body, '/verify') &&
+        (github.event.comment.body == '/verify' ||
+          startsWith(github.event.comment.body, '/verify ') ||
+          startsWith(github.event.comment.body, fromJSON('"/verify\t"')) ||
+          startsWith(github.event.comment.body, fromJSON('"/verify\r"')) ||
+          startsWith(github.event.comment.body, fromJSON('"/verify\n"'))) &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: pr-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'issue_comment' && 0 || 1 }}
       - name: PullRequestHandler
         uses: ScoopInstaller/GithubActions@5bceeda181721d9d10a18fdcc3ddca6f33467ae6 # v3.0.0
         env:

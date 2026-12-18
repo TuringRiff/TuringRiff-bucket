@@ -140,6 +140,8 @@ jobs:
     steps:
       - name: Checkout Bucket
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: 'my_bucket'
       - name: Checkout Scoop
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,5 +159,5 @@ jobs:
           # multi-commit pushes/PRs. Force full-bucket schema validation (~200ms).
           CI: 'false'
         run: |
-          $env:SCOOP_HOME="$(Convert-Path '.\scoop_core')"
-          .\bin\test.ps1
+          $env:SCOOP_HOME = Convert-Path '.\scoop_core'
+          .\my_bucket\bin\test.ps1
