@@ -3,6 +3,11 @@
     "description": "Cross-platform Bilibili video downloader",
     "homepage": "https://github.com/ScottSloan/Bili23-Downloader",
     "license": "GPL-3.0-only",
+    "notes": [
+        "配置、下载记录与日志已通过 Junction 持久化至 '$persist_dir\\Roaming'（链接自 '%APPDATA%\\Bili23 Downloader'），更新或常规卸载会保留，使用 'scoop uninstall -p bili23-downloader' 时一并清除。",
+        "登录凭据与 MCP 访问令牌使用 Windows DPAPI 加密保存，仅限当前机器与当前 Windows 用户账户解密，无法跨设备直接迁移。",
+        "执行 'scoop update bili23-downloader' 或 'scoop uninstall bili23-downloader' 前请先完全退出应用。"
+    ],
     "architecture": {
         "64bit": {
             "url": "https://github.com/ScottSloan/Bili23-Downloader/releases/download/v2.22.1/Bili23-Downloader_2.22.1_windows_x64_portable.zip",
@@ -11,19 +16,15 @@
     },
     "extract_dir": "Bili23-Downloader",
     "pre_install": [
-        "$persisted = Join-Path $persist_dir 'config.json'",
-        "$target = Join-Path $dir 'config.json'",
-        "if ((Test-Path -LiteralPath $persisted -PathType Container) -and -not (Get-ChildItem -LiteralPath $persisted -Force | Select-Object -First 1)) {",
-        "    Remove-Item -LiteralPath $persisted -Force",
+        "$legacyConfig = Join-Path $persist_dir 'config.json'",
+        "if ((Test-Path -LiteralPath $legacyConfig -PathType Leaf) -and (Get-Item -LiteralPath $legacyConfig).Length -le 64) {",
+        "    $raw = [System.IO.File]::ReadAllText($legacyConfig).Trim()",
+        "    if ($raw -eq '{\"misc\":{\"check_update_when_lauch\":false}}') {",
+        "        Remove-Item -LiteralPath $legacyConfig -Force -ErrorAction SilentlyContinue",
+        "    }",
         "}",
-        "if (-not (Test-Path -LiteralPath $persisted -PathType Container)) {",
-        "    if ((Test-Path -LiteralPath $persisted -PathType Leaf) -and (Get-Item -LiteralPath $persisted).Length -eq 0) {",
-        "        Remove-Item -LiteralPath $persisted -Force",
-        "    }",
-        "    if (-not (Test-Path -LiteralPath $persisted -PathType Leaf) -and (-not (Test-Path -LiteralPath $target -PathType Leaf) -or (Get-Item -LiteralPath $target).Length -eq 0)) {",
-        "        [System.IO.File]::WriteAllText($target, '{\"misc\":{\"check_update_when_lauch\":false}}', [System.Text.UTF8Encoding]::new($false))",
-        "    }",
-        "}"
+        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+        "New-PersistDirectory \"$env:APPDATA\\Bili23 Downloader\" \"$persist_dir\\Roaming\" -Migrate"
     ],
     "shortcuts": [
         [
@@ -31,7 +32,17 @@
             "Bili23 Downloader"
         ]
     ],
-    "persist": "config.json",
+    "uninstaller": {
+        "script": [
+            "if ($cmd -eq 'uninstall') {",
+            "    $bucket = $install.bucket",
+            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
+            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "        Remove-Junction \"$env:APPDATA\\Bili23 Downloader\"",
+            "    }",
+            "}"
+        ]
+    },
     "checkver": "github",
     "autoupdate": {
         "architecture": {

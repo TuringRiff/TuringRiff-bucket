@@ -2,7 +2,11 @@
     "version": "6.33.0",
     "description": "Video player tailored for English learners",
     "homepage": "https://github.com/solidSpoon/DashPlayer",
-    "license": "MIT",
+    "license": "AGPL-3.0-only",
+    "notes": [
+        "DashPlayer 的配置、数据库与学习记录已通过 Junction 持久化至 '$persist_dir\\AppData'（链接自 '%APPDATA%\\DashPlayer'），更新或常规卸载会保留，使用 'scoop uninstall -p dashplayer' 时一并清除。",
+        "执行 'scoop update dashplayer' 或 'scoop uninstall dashplayer' 前请先完全退出 DashPlayer。"
+    ],
     "architecture": {
         "64bit": {
             "url": "https://github.com/solidSpoon/DashPlayer/releases/download/v6.33.0/DashPlayer-6.33.0.Setup.exe",
@@ -11,10 +15,22 @@
     },
     "installer": {
         "script": [
-            "Expand-7zipArchive -Path \"$dir\\$fname\" -Removal",
-            "Expand-7zipArchive -Path \"$dir\\dashplayer-$version-full.nupkg\" -ExtractDir 'lib\\net45' -Removal | Out-Null",
+            "$tmp = Join-Path $dir '_squirrel'",
+            "try {",
+            "    Expand-7zipArchive -Path \"$dir\\$fname\" -DestinationPath $tmp -Removal",
+            "    $nupkg = Get-ChildItem -LiteralPath $tmp -Filter '*-full.nupkg' -File | Select-Object -First 1",
+            "    if (-not $nupkg) {",
+            "        throw 'Failed to locate *-full.nupkg inside DashPlayer Squirrel installer.'",
+            "    }",
+            "    Expand-7zipArchive -Path $nupkg.FullName -DestinationPath $dir -ExtractDir 'lib\\net45' | Out-Null",
+            "} finally {",
+            "    if (Test-Path -LiteralPath $tmp) {",
+            "        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue",
+            "    }",
+            "}",
+            "Remove-Item -LiteralPath \"$dir\\squirrel.exe\" -Force -ErrorAction SilentlyContinue",
             ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "New-PersistDirectory \"$env:AppData\\DashPlayer\" \"$persist_dir\\AppData\" -Migrate"
+            "New-PersistDirectory \"$env:APPDATA\\DashPlayer\" \"$persist_dir\\AppData\" -Migrate"
         ]
     },
     "shortcuts": [
@@ -25,9 +41,13 @@
     ],
     "uninstaller": {
         "script": [
-            "$bucket = $install.bucket",
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "Remove-Junction \"$env:AppData\\DashPlayer\""
+            "if ($cmd -eq 'uninstall') {",
+            "    $bucket = $install.bucket",
+            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
+            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "        Remove-Junction \"$env:APPDATA\\DashPlayer\"",
+            "    }",
+            "}"
         ]
     },
     "checkver": {
