@@ -132,9 +132,11 @@ foreach ($item in ($outdated | Sort-Object App)) {
     $fpParts.Add("outdated:$($item.App)@$($item.DetectedVersion)")
 }
 foreach ($err in ($errors | Sort-Object)) {
-    $errKey = if ($err -match '^([\w*][\w.-]*):') {
+    $errKey = if ($err -match '^(?:ERROR[:\s]+)?Could not update\s+([\w][\w.+@-]*)') {
         $Matches[1]
-    } elseif ($err -match 'Could not update\s+([\w][\w.-]*)') {
+    } elseif ($err -match '^ERROR[:\s]+([\w][\w.+@-]*)\s+checkver\b') {
+        $Matches[1]
+    } elseif ($err -match '^(?!ERROR\b)([\w*][\w.+@-]*):') {
         $Matches[1]
     } else {
         ($err -replace '\s+', ' ').Trim()

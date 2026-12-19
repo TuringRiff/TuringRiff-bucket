@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 
 BeforeAll {
-    $script:RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    $script:RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
     . (Join-Path $script:RepoRoot 'scripts\utils.ps1')
     . (Join-Path $script:RepoRoot 'bin\_forward-dir.ps1')
     . (Join-Path $script:RepoRoot 'bin\lint.ps1')
@@ -53,7 +53,6 @@ Describe 'scripts/utils.ps1' {
             $unmigrated = Copy-DirectoryMerge -SourcePath $src -DestinationPath $dst
 
             $unmigrated | Should -BeFalse
-            # Source files stay intact until New-PersistDirectory commits the junction swap
             Test-Path -LiteralPath (Join-Path $src 'normal.txt') | Should -BeTrue
             Test-Path -LiteralPath (Join-Path $src '.hiddenDir\secret.txt') | Should -BeTrue
             [System.IO.File]::ReadAllText((Join-Path $dst 'normal.txt')) | Should -Be 'from-src'
@@ -210,66 +209,80 @@ Describe 'bin/_forward-dir.ps1' {
         }
     }
 
-    Context 'ConvertTo-CheckverLines' {
-        It 'reconstructs fragmented Write-Host output without splitting URLs or dropping embedded newlines' {
+    Context 'ConvertTo-CheckverLines and ConvertFrom-CheckverLines' {
+        It 'reconstructs fragmented Write-Host output without word-gluing, splitting diagnostic headers, or swallowing Could not update lines' {
+            $esc = [char]27
             $fragments = @(
-                'app1: ',
-                '1.2.3',
-                'app2: ',
-                "ERROR https://example.com/file.zip`r`nURL is not valid",
+                'app+1: ',
+                "$esc[32m1.2.3$esc[0m",
+                'Could not update broken+app',
+                'app@2: ',
+                "ERROR https://example.com/file.zip`r`nStatus: 403 Forbidden`r`nURL is not valid",
+                'single-err: ',
+                'ERROR',
                 'app3: ',
                 '2.0.0 ',
-                '(scoop version is 1.0.0) autoupdate available'
+                '(scoop version is 1.0.0) autoupdate available',
+                "`nERROR bad-gh checkver expects homepage to be a valid GitHub repository URL`n"
             )
 
             $lines = @(ConvertTo-CheckverLines -Fragments $fragments)
 
-            $lines.Count | Should -Be 3
-            $lines[0] | Should -Be 'app1: 1.2.3'
-            $lines[1] | Should -Be 'app2: ERROR https://example.com/file.zipURL is not valid'
-            $lines[2] | Should -Be 'app3: 2.0.0 (scoop version is 1.0.0) autoupdate available'
-        }
-    }
-
-    Context 'ConvertFrom-CheckverLines' {
-        It 'classifies ok, outdated, Could not update, and checkver error lines accurately' {
-            $lines = @(
-                'ok-app: 1.0.0',
-                'drift-app: 2.0.0 (scoop version is 1.5.0) autoupdate available',
-                'Could not update broken-update',
-                'err-app: ERROR https://example.com/404 Not Found'
-            )
+            $lines.Count | Should -Be 6
+            $lines[0] | Should -Be 'app+1: 1.2.3'
+            $lines[1] | Should -Be 'Could not update broken+app'
+            $lines[2] | Should -Be 'app@2: ERROR https://example.com/file.zip Status: 403 Forbidden URL is not valid'
+            $lines[3] | Should -Be 'single-err: ERROR'
+            $lines[4] | Should -Be 'app3: 2.0.0 (scoop version is 1.0.0) autoupdate available'
+            $lines[5] | Should -Be 'ERROR bad-gh checkver expects homepage to be a valid GitHub repository URL'
 
             $parsed = ConvertFrom-CheckverLines -Lines $lines
-
-            $parsed.Reported.Contains('ok-app') | Should -BeTrue
-            $parsed.Reported.Contains('drift-app') | Should -BeTrue
-            $parsed.Reported.Contains('broken-update') | Should -BeTrue
-            $parsed.Reported.Contains('err-app') | Should -BeTrue
+            $parsed.Reported.Contains('app+1') | Should -BeTrue
+            $parsed.Reported.Contains('broken+app') | Should -BeTrue
+            $parsed.Reported.Contains('app@2') | Should -BeTrue
+            $parsed.Reported.Contains('single-err') | Should -BeTrue
+            $parsed.Reported.Contains('app3') | Should -BeTrue
+            $parsed.Reported.Contains('bad-gh') | Should -BeTrue
+            $parsed.Reported.Contains('Status') | Should -BeFalse
             $parsed.Outdated.Count | Should -Be 1
-            $parsed.Outdated[0].App | Should -Be 'drift-app'
-            $parsed.Outdated[0].ManifestVersion | Should -Be '1.5.0'
-            $parsed.Outdated[0].DetectedVersion | Should -Be '2.0.0'
-            $parsed.Errors.Count | Should -Be 2
-            ($parsed.Errors -join "`n") | Should -Match 'Could not update broken-update'
-            ($parsed.Errors -join "`n") | Should -Match 'err-app: ERROR'
+            $parsed.Outdated[0].App | Should -Be 'app3'
+            $parsed.Errors.Count | Should -Be 4
+        }
+
+        It 'captures stream-2 Write-Error diagnostics from checkver.ps1 instead of silently dropping them' {
+            $fakeHome = Join-Path $script:ForwardRoot 'scoop_err_stream'
+            $fakeBucket = Join-Path $script:ForwardRoot 'bucket_err_stream'
+            New-Item -Path (Join-Path $fakeHome 'bin'), $fakeBucket -ItemType Directory -Force | Out-Null
+            Write-Utf8NoBom -Path (Join-Path $fakeBucket 'demo.json') -Content '{}'
+            $stubCheckver = @(
+                'param($Dir, [switch]$SkipUpdated)'
+                'Write-Error "API rate limit exceeded in checkver.script"'
+            ) -join "`r`n"
+            Write-Utf8NoBom -Path (Join-Path $fakeHome 'bin\checkver.ps1') -Content $stubCheckver
+
+            $lines = @(Invoke-ScoopCheckver -BucketDir $fakeBucket -ScoopHome $fakeHome -SkipUpdated)
+            $parsed = ConvertFrom-CheckverLines -Lines $lines
+
+            $parsed.Errors.Count | Should -Be 1
+            $parsed.Errors[0] | Should -Match 'API rate limit exceeded'
         }
     }
 
     Context 'Write-Utf8NoBom and Write-GitHubOutput' {
-        It 'writes UTF-8 without BOM and formats lowercase booleans with LF endings for GITHUB_OUTPUT' {
+        It 'writes UTF-8 without BOM, formats lowercase booleans, and escapes multiline values via heredoc delimiters' {
             $outFile = Join-Path $script:ForwardRoot 'nested\github_output.txt'
 
             Write-GitHubOutput -OutputPath $outFile -Values ([ordered]@{
                     has_errors  = $false
                     has_drift   = $true
                     drift_count = 3
+                    multi       = "line1`r`nline2"
                 })
 
             $bytes = [System.IO.File]::ReadAllBytes($outFile)
             ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) | Should -BeFalse
             $text = [System.Text.Encoding]::UTF8.GetString($bytes)
-            $text | Should -Be "has_errors=false`nhas_drift=true`ndrift_count=3`n"
+            $text | Should -Match "^has_errors=false`nhas_drift=true`ndrift_count=3`nmulti<<GH_OUT_[0-9a-f]{32}`nline1`nline2`nGH_OUT_[0-9a-f]{32}`n\z"
         }
     }
 
@@ -312,12 +325,16 @@ Describe 'bin/_forward-dir.ps1' {
 
 Describe 'bin/checkver-health.ps1' {
     Context 'Expand-AutoupdateTemplate' {
-        It 'expands $version including Scoop underscore-delimited filenames and skips non-version placeholders' {
+        It 'expands deterministic Scoop version tokens while rejecting case-mismatched, prefixed, or custom capture placeholders' {
             $t1 = 'https://example.com/v$version/App_$version_x64-setup.exe#/dl.7z'
             Expand-AutoupdateTemplate -Template $t1 -Version '1.2.3' | Should -Be 'https://example.com/v1.2.3/App_1.2.3_x64-setup.exe#/dl.7z'
 
-            $t2 = 'https://example.com/$version/$matchAsset'
-            Expand-AutoupdateTemplate -Template $t2 -Version '1.2.3' | Should -BeNullOrEmpty
+            $t2 = 'https://example.com/v$majorVersion.$minorVersion/App_$underscoreVersion-$cleanVersion.zip'
+            Expand-AutoupdateTemplate -Template $t2 -Version '2.4.6-rc1' | Should -Be 'https://example.com/v2.4/App_2_4_6_rc1-246rc1.zip'
+
+            Expand-AutoupdateTemplate -Template 'https://example.com/$version/$matchAsset' -Version '1.2.3' | Should -BeNullOrEmpty
+            Expand-AutoupdateTemplate -Template 'https://example.com/$VERSION/app.zip' -Version '1.2.3' | Should -BeNullOrEmpty
+            Expand-AutoupdateTemplate -Template 'https://example.com/$versionTag/app.zip' -Version '1.2.3' | Should -BeNullOrEmpty
         }
     }
 
@@ -342,12 +359,14 @@ Describe 'bin/checkver-health.ps1' {
         }
     }
 
-    Context 'Get-AutoupdateHashTargets' {
-        It 'collects top-level and architecture-specific hash rules and skips mode=download' {
+    Context 'Get-AutoupdateHashTargets and Test-HashConfigHasUnresolvedVariables' {
+        It 'collects top-level and architecture-specific hash rules, normalizes sha256: prefixes, and detects unresolved $match* rules' {
             $manifestArch = [pscustomobject]@{
                 version      = '1.2.3'
+                url          = 'https://example.com/app-any.zip'
+                hash         = 'SHA256:' + ('d' * 64)
                 architecture = [pscustomobject]@{
-                    '64bit' = [pscustomobject]@{ url = 'https://example.com/app-x64.zip'; hash = ('a' * 64) }
+                    '64bit' = [pscustomobject]@{ url = 'https://example.com/app-x64.zip'; hash = 'sha256:' + ('a' * 64) }
                     'arm64' = [pscustomobject]@{ url = 'https://example.com/app-arm64.zip'; hash = ('b' * 64) }
                 }
                 autoupdate   = [pscustomobject]@{
@@ -360,11 +379,20 @@ Describe 'bin/checkver-health.ps1' {
                 }
             }
             $targets = @(Get-AutoupdateHashTargets -Manifest $manifestArch)
-            $targets.Count | Should -Be 2
-            $targets[0].Arch | Should -Be '64bit'
-            $targets[0].HashConfig.url | Should -Be '$baseurl/SHA256SUMS.txt'
-            $targets[1].Arch | Should -Be 'arm64'
-            $targets[1].HashConfig.url | Should -Be '$url.sha256'
+            $targets.Count | Should -Be 3
+            $targets[0].Arch | Should -Be 'default'
+            $targets[0].ExpectedHash | Should -Be ('d' * 64)
+            $targets[1].Arch | Should -Be '64bit'
+            $targets[1].ExpectedHash | Should -Be ('a' * 64)
+            $targets[1].HashConfig.url | Should -Be '$baseurl/SHA256SUMS.txt'
+            $targets[2].Arch | Should -Be 'arm64'
+            $targets[2].HashConfig.url | Should -Be '$url.sha256'
+
+            $subs = New-HashSubstitutions -Version '1.2.3' -Url 'https://example.com/app-x64.zip'
+            $subs['$preReleaseVersion'] | Should -Be ''
+            Test-HashConfigHasUnresolvedVariables -HashConfig ([pscustomobject]@{ url = '$baseurl/SHA256SUMS.txt'; regex = '^$sha256\s+$basename\r?$' }) -Substitutions $subs | Should -BeFalse
+            Test-HashConfigHasUnresolvedVariables -HashConfig ([pscustomobject]@{ url = '$baseurl/SHA256SUMS.txt'; regex = '^$sha256\s+$matchFile$' }) -Substitutions $subs | Should -BeTrue
+            Test-HashConfigHasUnresolvedVariables -HashConfig ([pscustomobject]@{ url = 'https://api.example.com/rel'; jsonpath = '$.assets[?(@.name == ''$matchAsset'')].digest' }) -Substitutions $subs | Should -BeTrue
 
             $manifestDownload = [pscustomobject]@{
                 version    = '1.0.0'
@@ -382,14 +410,16 @@ Describe 'bin/checkver-health.ps1' {
         It 'strips Scoop rename fragments, decodes %20, preserves literal +, and builds version tokens' {
             $url = 'https://example.com/releases/v1.2.3/App%20Setup+x64.exe#/dl.7z'
             Get-ScoopRemoteFilename -Url $url | Should -Be 'App Setup+x64.exe'
+            Get-ScoopRemoteFilename -Url 'https://example.com/download?file=App%20Setup.exe' | Should -Be 'App Setup.exe'
 
-            $subs = New-HashSubstitutions -Version '1.2.3-beta' -Url $url
-            $subs['$version'] | Should -Be '1.2.3-beta'
+            $subs = New-HashSubstitutions -Version '1.2.3-beta.1' -Url $url
+            $subs['$version'] | Should -Be '1.2.3-beta.1'
             $subs['$majorVersion'] | Should -Be '1'
             $subs['$minorVersion'] | Should -Be '2'
             $subs['$patchVersion'] | Should -Be '3'
-            $subs['$cleanVersion'] | Should -Be '123beta'
-            $subs['$underscoreVersion'] | Should -Be '1_2_3_beta'
+            $subs['$preReleaseVersion'] | Should -Be 'beta.1'
+            $subs['$cleanVersion'] | Should -Be '123beta1'
+            $subs['$underscoreVersion'] | Should -Be '1_2_3_beta_1'
             $subs['$url'] | Should -Be 'https://example.com/releases/v1.2.3/App%20Setup+x64.exe'
             $subs['$baseurl'] | Should -Be 'https://example.com/releases/v1.2.3'
             $subs['$basename'] | Should -Be 'App Setup+x64.exe'
@@ -402,15 +432,19 @@ Describe 'bin/checkver-health.ps1' {
     }
 
     Context 'Get-ExtractedHashFromContent' {
-        It 'extracts hashes from explicit regex, bare single-hash files, multi-line checksum fallbacks, base64, and xpath' {
+        It 'extracts hashes from explicit regex, bare single-hash files, multi-line checksum fallbacks, base64, and xpath (including default xmlns)' {
             $url = 'https://example.com/releases/1.2.3/demo+x64.zip'
             $subs = New-HashSubstitutions -Version '1.2.3' -Url $url
             $h1 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
             $h2 = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'
 
-            # Explicit regex with $sha256 and regex-escaped $basename (literal '+')
-            $cfgRegex = [pscustomobject]@{ url = '$baseurl/sums.txt'; regex = '$sha256\s+$basename' }
-            Get-ExtractedHashFromContent -Content "$h1  other.zip`n$h2  demo+x64.zip`n" -HashConfig $cfgRegex -Substitutions $subs | Should -Be $h2
+            # Explicit regex with ^/$ anchors (without inline (?m)), $sha256, and regex-escaped $basename (literal '+')
+            $cfgRegex = [pscustomobject]@{ url = '$baseurl/sums.txt'; regex = '^$sha256\s+$basename\r?$' }
+            Get-ExtractedHashFromContent -Content "$h1  other.zip`r`n$h2  demo+x64.zip`r`n" -HashConfig $cfgRegex -Substitutions $subs | Should -Be $h2
+
+            # Explicit broken regex must NOT be silently masked by filename fallback
+            $cfgBrokenRegex = [pscustomobject]@{ url = '$baseurl/sums.txt'; regex = '^NO_SUCH_PREFIX\s+$sha256$' }
+            Get-ExtractedHashFromContent -Content "$h2  demo+x64.zip`n" -HashConfig $cfgBrokenRegex -Substitutions $subs | Should -BeNullOrEmpty
 
             # Default bare hash file
             $cfgBare = [pscustomobject]@{ url = '$url.sha256' }
@@ -426,10 +460,14 @@ Describe 'bin/checkver-health.ps1' {
             $cfgB64 = [pscustomobject]@{ url = '$baseurl/latest.yml'; regex = 'sha256:\s*$base64' }
             Get-ExtractedHashFromContent -Content "sha256: $b64" -HashConfig $cfgB64 -Substitutions $subs | Should -Be $h1
 
-            # XPath with XML namespace
+            # XPath with prefixed XML namespace AND default xmlns="..." namespace
             $xml = '<ns:root xmlns:ns="urn:test"><ns:file name="demo+x64.zip"><ns:sha256>' + $h2 + '</ns:sha256></ns:file></ns:root>'
             $cfgXpath = [pscustomobject]@{ url = '$baseurl/hash.xml'; xpath = "//ns:file[@name='`$basename']/ns:sha256" }
             Get-ExtractedHashFromContent -Content $xml -HashConfig $cfgXpath -Substitutions $subs | Should -Be $h2
+
+            $xmlDefaultNs = '<metalink xmlns="urn:ietf:params:xml:ns:metalink"><file name="demo+x64.zip"><hash type="sha-256">' + $h1 + '</hash></file></metalink>'
+            $cfgDefaultXpath = [pscustomobject]@{ url = '$baseurl/hash.meta4'; xpath = "/metalink/file[@name='`$basename']/hash[@type='sha-256']" }
+            Get-ExtractedHashFromContent -Content $xmlDefaultNs -HashConfig $cfgDefaultXpath -Substitutions $subs | Should -Be $h1
         }
 
         It 'extracts sha256-prefixed digest via jsonpath' {
@@ -450,21 +488,26 @@ Describe 'bin/checkver-health.ps1' {
             }
 
             $h = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'
-            $json = '{"assets":[{"name":"demo.zip","digest":"sha256:' + $h + '"}]}'
-            $subs = New-HashSubstitutions -Version '1.0.0' -Url 'https://example.com/demo.zip'
-            $cfg = [pscustomobject]@{ url = 'https://api.github.com/test'; jsonpath = '$.assets[?(@.name == ''$basename'')].digest' }
+            $json = '{"releases":{"1.0.0":{"assets":[{"name":"demo+x64.zip","digest":"sha256:' + $h + '"}]}}}'
+            $subs = New-HashSubstitutions -Version '1.0.0' -Url 'https://example.com/demo+x64.zip'
+            $cfg = [pscustomobject]@{
+                url      = 'https://api.github.com/test'
+                jsonpath = '$.releases[''$version''].assets[?(@.name =~ /^$basename$/)].digest'
+            }
 
             Get-ExtractedHashFromContent -Content $json -HashConfig $cfg -Substitutions $subs -NewtonsoftDllPath $dll | Should -Be $h
         }
     }
 
     Context 'Test-UrlsConcurrent' {
-        It 'handles empty URL arrays and rejects non-http(s) URLs offline' {
+        It 'handles empty URL arrays and rejects non-http(s) or malformed URLs offline' {
             (Test-UrlsConcurrent -Urls @()).Count | Should -Be 0
 
-            $res = Test-UrlsConcurrent -Urls @('ftp://example.com/file.zip')
+            $res = Test-UrlsConcurrent -Urls @('ftp://example.com/file.zip', 'https://:::bad-uri')
             $res['ftp://example.com/file.zip'].Ok | Should -BeFalse
             $res['ftp://example.com/file.zip'].Status | Should -Be 'unsupported'
+            $res['https://:::bad-uri'].Ok | Should -BeFalse
+            $res['https://:::bad-uri'].Status | Should -Be 'invalid-uri'
         }
     }
 }
@@ -516,16 +559,22 @@ Describe 'bin/lint.ps1' {
         }
     }
 
-    It 'accepts a valid manifest including Start Menu parent shortcut names like ..\Flix' {
+    It 'accepts a valid manifest including Start Menu parent shortcut names like ..\Flix and Set-Content on non-JSON files' {
         $path = Join-Path $script:LintRoot 'good.json'
         $content = @(
             '{',
             '    "version": "1.0.0",',
             '    "description": "Valid app",',
             '    "homepage": "https://example.com",',
-            '    "license": "MIT",',
+            '    "license": {',
+            '        "identifier": "MIT",',
+            '        "url": "https://example.com/license"',
+            '    },',
             '    "url": "https://example.com/app.zip",',
             '    "hash": "0000000000000000000000000000000000000000000000000000000000000000",',
+            '    "pre_install": [',
+            '        "Set-Content -Path \"$dir\\readme.txt\" -Value ''see config.json'' -Encoding Ascii"',
+            '    ],',
             '    "shortcuts": [',
             '        [',
             '            "app\\demo.exe",',
@@ -544,48 +593,102 @@ Describe 'bin/lint.ps1' {
         @(Test-ScoopManifest -Path $path) | Should -BeNullOrEmpty
     }
 
-        It 'rejects BOM, LF-only endings, out-of-order keys, forward-slash shortcuts, unguarded Get-GitHubToken, and Set-Content JSON writes' {
-            $path = Join-Path $script:LintRoot 'bad.json'
-            $content = @(
-                '{',
-                '    "version": "1.0.0",',
-                '    "description": "Bad app",',
-                '    "homepage": "https://example.com",',
-                '    "license": "MIT",',
-                '    "url": "https://example.com/app.zip",',
-                '    "pre_install": [',
-                '        "Set-Content -Path \"$dir\\settings.json\" -Value ''{}''"',
-                '    ],',
-                '    "shortcuts": [',
-                '        [',
-                '            "app/demo.exe",',
-                '            "Demo"',
-                '        ]',
-                '    ],',
-                '    "pre_uninstall": [',
-                '        "if ($true) {"',
-                '    ],',
-                '    "persist": "settings.json",',
-                '    "checkver": {',
-                '        "script": [',
-                '            "$token = Get-GitHubToken"',
-                '        ]',
-                '    }',
-                '}'
-            ) -join "`n"
-            [System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($true))
+    It 'rejects BOM, LF-only endings, out-of-order keys, forward-slash shortcuts, unguarded Get-GitHubToken, and Set-Content JSON writes' {
+        $path = Join-Path $script:LintRoot 'bad.json'
+        $content = @(
+            '{',
+            '    "version": "1.0.0",',
+            '    "description": "Bad app",',
+            '    "homepage": "https://example.com",',
+            '    "license": "MIT",',
+            '    "url": "https://example.com/app.zip",',
+            '    "pre_install": [',
+            '        "Set-Content -Path \"$dir\\settings.json\" -Value ''{}''"',
+            '    ],',
+            '    "shortcuts": [',
+            '        [',
+            '            "app/demo.exe",',
+            '            "Demo"',
+            '        ]',
+            '    ],',
+            '    "pre_uninstall": [',
+            '        "if ($true) {"',
+            '    ],',
+            '    "persist": "settings.json",',
+            '    "checkver": {',
+            '        "script": [',
+            '            "$token = Get-GitHubToken"',
+            '        ]',
+            '    }',
+            '}'
+        ) -join "`n"
+        [System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($true))
 
-            $errs = @(Test-ScoopManifest -Path $path)
+        $errs = @(Test-ScoopManifest -Path $path)
 
-            ($errs -join "`n") | Should -Match 'UTF-8 BOM'
-            ($errs -join "`n") | Should -Match 'non-CRLF'
-            ($errs -join "`n") | Should -Match 'out of Scoop standard order'
-            ($errs -join "`n") | Should -Match 'forward slashes'
-            ($errs -join "`n") | Should -Match 'syntax error'
-            ($errs -join "`n") | Should -Match 'Get-GitHubToken'
-            ($errs -join "`n") | Should -Match 'Set-Content'
-        }
+        ($errs -join "`n") | Should -Match 'UTF-8 BOM'
+        ($errs -join "`n") | Should -Match 'non-CRLF'
+        ($errs -join "`n") | Should -Match 'out of Scoop standard order'
+        ($errs -join "`n") | Should -Match 'forward slashes'
+        ($errs -join "`n") | Should -Match 'syntax error'
+        ($errs -join "`n") | Should -Match 'Get-GitHubToken'
+        ($errs -join "`n") | Should -Match 'Set-Content'
     }
+
+    It 'rejects architecture-scoped issues, indirect JSON BOM writes (variable/alias/redirection/pipeline), duplicate keys, empty architecture, and non-license objects' {
+        $path = Join-Path $script:LintRoot 'arch_bad.json'
+        $content = @(
+            '{',
+            '    "version": { "identifier": "1.0.0" },',
+            '    "description": "Arch bad app",',
+            '    "description": "Duplicate description",',
+            '    "homepage": "https://example.com",',
+            '    "license": "MIT",',
+            '    "architecture": {',
+            '        "64bit": {',
+            '            "url": "https://example.com/x64.zip",',
+            '            "pre_install": [',
+            '                "$cfg = Join-Path $dir ''config.json''",',
+            '                "sc $cfg ''{}''",',
+            '                "''{}'' > \"$dir\\redir.json\""',
+            '            ],',
+            '            "shortcuts": [',
+            '                [',
+            '                    "sub/app.exe",',
+            '                    "App"',
+            '                ]',
+            '            ]',
+            '        }',
+            '    }',
+            '}',
+            ''
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))
+
+        $errs = @(Test-ScoopManifest -Path $path)
+        $joined = $errs -join "`n"
+
+        $joined | Should -Match "Required field 'version' must be a string"
+        $joined | Should -Match "Duplicate JSON property key 'description'"
+        $joined | Should -Match "architecture\.64bit\.shortcuts.*forward slashes"
+        $joined | Should -Match "architecture\.64bit\.pre_install.*uses 'sc' to write JSON"
+        $joined | Should -Match "architecture\.64bit\.pre_install.*uses file redirection"
+
+        $emptyArchPath = Join-Path $script:LintRoot 'empty_arch.json'
+        $emptyArchContent = @(
+            '{',
+            '    "version": "1.0.0",',
+            '    "description": "Empty arch",',
+            '    "homepage": "https://example.com",',
+            '    "license": "MIT",',
+            '    "architecture": {}',
+            '}',
+            ''
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($emptyArchPath, $emptyArchContent, [System.Text.UTF8Encoding]::new($false))
+        (@(Test-ScoopManifest -Path $emptyArchPath) -join "`n") | Should -Match "Field 'architecture' must define at least one"
+    }
+}
 
 Describe 'bin/auto-pr.ps1' {
     It 'binds positional argument 0 to -App while keeping -Upstream defaulted to this repository' {
@@ -618,4 +721,3 @@ Describe 'bin/auto-pr.ps1' {
         }
     }
 }
-

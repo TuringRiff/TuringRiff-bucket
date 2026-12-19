@@ -5,12 +5,12 @@
 .DESCRIPTION
     Runs Scoop checkver WITHOUT -SkipUpdated so every manifest with a checkver
     block must produce exactly one per-app output line. Output is captured via
-    the information stream (checkver prints with Write-Host in fragments) and
-    reconstructed into console lines before structural classification:
+    the information and error streams (checkver prints with Write-Host in
+    fragments) and reconstructed into console lines before classification:
 
       app: version                          -> OK
       app: remote (scoop version is local)  -> drift (update pending)
-      any other "app: ..." line             -> checkver error
+      any other "app: ..." / ERROR line     -> checkver error
 
     A manifest with checkver that produces no output line is reported as a
     silent no-op error. This guards against broken wrappers and checkver
@@ -21,8 +21,8 @@
       - current URLs catch assets that were renamed/deleted without a version
         bump (checkver alone cannot see those);
       - autoupdate templates are expanded with the detected version for drift
-        apps, so a 404 caused by an upstream asset rename is reported with the
-        exact failing URL;
+        apps (or current version for up-to-date apps), deduplicating HTTP probes
+        without dropping per-manifest reporting;
       - autoupdate.hash extraction rules (extract / jsonpath / xpath) are
         dry-run against the current manifest version and verified to match the
         manifest's recorded hash, without downloading installer binaries.
@@ -42,9 +42,10 @@
 
 .PARAMETER IgnoreCheckverErrors
     Do not fail the exit code on explicit checkver errors (silent no-ops,
-    current URL failures, autoupdate URL failures, and autoupdate.hash
-    extraction failures still fail). Useful in scheduled deep-health runs when
-    Excavator's detect-outdated job already owns checkver error alerts.
+    manifest parse errors, current URL failures, autoupdate URL failures, and
+    autoupdate.hash extraction failures still fail). Useful in scheduled
+    deep-health runs when Excavator's detect-outdated job already owns checkver
+    error alerts.
 
 .PARAMETER SkipUrlChecks
     Skip HTTP validation of current URLs and autoupdate templates.
@@ -99,7 +100,8 @@ function Get-ManifestUrls {
     $urls = [System.Collections.Generic.List[string]]::new()
     if ($null -ne $Manifest.url) {
         $Manifest.url | ForEach-Object { $urls.Add([string]$_) }
-    } elseif ($null -ne $Manifest.architecture) {
+    }
+    if ($null -ne $Manifest.architecture) {
         foreach ($arch in @('64bit', '32bit', 'arm64')) {
             $entry = $Manifest.architecture.$arch
             if ($null -ne $entry -and $null -ne $entry.url) {
@@ -120,7 +122,8 @@ function Get-AutoupdateTemplates {
     $templates = [System.Collections.Generic.List[string]]::new()
     if ($null -ne $Autoupdate.url) {
         $Autoupdate.url | ForEach-Object { $templates.Add([string]$_) }
-    } elseif ($null -ne $Autoupdate.architecture) {
+    }
+    if ($null -ne $Autoupdate.architecture) {
         foreach ($arch in @('64bit', '32bit', 'arm64')) {
             $entry = $Autoupdate.architecture.$arch
             if ($null -ne $entry -and $null -ne $entry.url) {
@@ -132,6 +135,68 @@ function Get-AutoupdateTemplates {
     return $templates.ToArray()
 }
 
+function Resolve-ScoopSubstitution {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $InputText,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable] $Substitutions,
+
+        [switch] $RegexEscape
+    )
+
+    # Sort keys longest-first so shorter prefixes ($url, $basename, $version) cannot
+    # corrupt longer tokens ($urlNoExt, $basenameNoExt) under randomized hashtable
+    # iteration order, AND verify that a token is not a prefix of another identifier
+    # such as '$versionTag' (while still allowing Scoop's '$version_x64.exe' underscore delimiter).
+    $result = $InputText
+    $orderedKeys = @($Substitutions.Keys | Sort-Object { ([string]$_).Length } -Descending)
+    foreach ($key in $orderedKeys) {
+        $val = $Substitutions[$key]
+        if ($null -eq $val) { continue }
+        $replacement = if ($RegexEscape) { [regex]::Escape([string]$val) } else { [string]$val }
+        $pattern = [regex]::Escape([string]$key) + '(?![A-Za-z0-9])'
+        $result = [regex]::Replace(
+            $result,
+            $pattern,
+            [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $replacement },
+            [System.Text.RegularExpressions.RegexOptions]::None
+        )
+    }
+    return $result
+}
+
+function New-VersionSubstitutions {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $Version
+    )
+
+    $firstPart = ($Version.Split('-') | Select-Object -First 1)
+    $preRelease = if ($Version -match '-(.+)$') { $Matches[1] } else { '' }
+    $parts = $firstPart.Split('.')
+
+    $subs = @{
+        '$version'           = $Version
+        '$dotVersion'        = ($Version -replace '[._-]', '.')
+        '$underscoreVersion' = ($Version -replace '[._-]', '_')
+        '$dashVersion'       = ($Version -replace '[._-]', '-')
+        '$cleanVersion'      = ($Version -replace '[._-]', '')
+        '$majorVersion'      = [string]($parts | Select-Object -First 1)
+        '$minorVersion'      = [string]($parts | Select-Object -Skip 1 -First 1)
+        '$patchVersion'      = [string]($parts | Select-Object -Skip 2 -First 1)
+        '$buildVersion'      = [string]($parts | Select-Object -Skip 3 -First 1)
+        '$preReleaseVersion' = $preRelease
+    }
+    if ($Version -match '(?<head>\d+\.\d+(?:\.\d+)?)(?<tail>.*)') {
+        $subs['$matchHead'] = $Matches['head']
+        $subs['$matchTail'] = $Matches['tail']
+    }
+
+    return $subs
+}
+
 function Expand-AutoupdateTemplate {
     param(
         [Parameter(Mandatory = $true)]
@@ -141,20 +206,24 @@ function Expand-AutoupdateTemplate {
         [string] $Version
     )
 
-    # Templates with variables other than $version (e.g. $matchAsset, $baseurl,
-    # $cleanVersion) cannot be resolved without running checkver regex captures.
-    # Scoop permits "$version" immediately followed by "_" (e.g. "$version_x64.exe"),
-    # so only reject '$' not starting the literal token '$version'.
-    if ($Template -match '\$(?!version)') {
+    # Expand all deterministic Scoop version tokens ($version, $cleanVersion,
+    # $underscoreVersion, $majorVersion, $matchHead, etc.) using case-sensitive
+    # token boundaries. If any '$' variable remains afterward (e.g. $matchAsset,
+    # $VERSION, $versionTag), skip probing because checkver regex captures are needed.
+    $subs = New-VersionSubstitutions -Version $Version
+    $expanded = Resolve-ScoopSubstitution -InputText $Template -Substitutions $subs
+    if ($expanded -cmatch '\$') {
         return $null
     }
 
-    return $Template.Replace('$version', $Version)
+    return $expanded
 }
 
 function New-HealthHttpClient {
     param(
-        [int] $TimeoutSeconds = 10
+        [int] $TimeoutSeconds = 10,
+
+        [bool] $AllowAutoRedirect = $true
     )
 
     if ($PSVersionTable.PSEdition -eq 'Desktop') {
@@ -162,6 +231,7 @@ function New-HealthHttpClient {
     }
 
     $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $AllowAutoRedirect
     $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
     $client = [System.Net.Http.HttpClient]::new($handler)
     $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSeconds)
@@ -202,9 +272,16 @@ function Test-UrlsConcurrent {
                 $results[$url] = [pscustomobject]@{ Url = $url; Ok = $false; Status = 'unsupported'; Detail = 'Not an http(s) URL' }
                 continue
             }
+            $parsedUri = $null
+            if (-not [System.Uri]::TryCreate($clean, [System.UriKind]::Absolute, [ref]$parsedUri) -or
+                $parsedUri.Scheme -notin @('http', 'https')) {
+                $results[$url] = [pscustomobject]@{ Url = $url; Ok = $false; Status = 'invalid-uri'; Detail = 'Malformed HTTP(S) URI' }
+                continue
+            }
             $pending.Add([pscustomobject]@{
                     Url     = $url
-                    Clean   = $clean
+                    Clean   = $parsedUri.AbsoluteUri
+                    Uri     = $parsedUri
                     Method  = [System.Net.Http.HttpMethod]::Head
                     Attempt = 0
                 })
@@ -220,22 +297,30 @@ function Test-UrlsConcurrent {
 
                 for ($i = $offset; $i -le $end; $i++) {
                     $item = $pending[$i]
-                    $req = [System.Net.Http.HttpRequestMessage]::new($item.Method, $item.Clean)
-                    $task = $Client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
-                    $active.Add([pscustomobject]@{
-                            Item    = $item
-                            Request = $req
-                            Task    = $task
-                        })
+                    $req = $null
+                    try {
+                        $req = [System.Net.Http.HttpRequestMessage]::new($item.Method, $item.Uri)
+                        $task = $Client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+                        $active.Add([pscustomobject]@{
+                                Item    = $item
+                                Request = $req
+                                Task    = $task
+                            })
+                    } catch {
+                        if ($null -ne $req) { $req.Dispose() }
+                        $results[$item.Url] = [pscustomobject]@{ Url = $item.Url; Ok = $false; Status = 'Error'; Detail = $_.Exception.Message }
+                    }
                 }
 
                 # Wait for every task in the wave to settle (catch AggregateException so
                 # individual timeouts/DNS errors are inspected per-task below).
-                $tasks = [System.Threading.Tasks.Task[]]@($active | ForEach-Object { $_.Task })
-                try {
-                    [System.Threading.Tasks.Task]::WaitAll($tasks)
-                } catch [System.AggregateException] {
-                    Write-Verbose "One or more HTTP probes in wave faulted: $($_.Exception.Message)"
+                if ($active.Count -gt 0) {
+                    $tasks = [System.Threading.Tasks.Task[]]@($active | ForEach-Object { $_.Task })
+                    try {
+                        [System.Threading.Tasks.Task]::WaitAll($tasks)
+                    } catch [System.AggregateException] {
+                        Write-Verbose "One or more HTTP probes in wave faulted: $($_.Exception.Message)"
+                    }
                 }
 
                 foreach ($entry in $active) {
@@ -254,6 +339,7 @@ function Test-UrlsConcurrent {
                                 $nextWave.Add([pscustomobject]@{
                                         Url     = $item.Url
                                         Clean   = $item.Clean
+                                        Uri     = $item.Uri
                                         Method  = $item.Method
                                         Attempt = 1
                                     })
@@ -261,6 +347,7 @@ function Test-UrlsConcurrent {
                                 $nextWave.Add([pscustomobject]@{
                                         Url     = $item.Url
                                         Clean   = $item.Clean
+                                        Uri     = $item.Uri
                                         Method  = [System.Net.Http.HttpMethod]::Get
                                         Attempt = 0
                                     })
@@ -272,8 +359,16 @@ function Test-UrlsConcurrent {
 
                         $response = $entry.Task.Result
                         $status = [int]$response.StatusCode
-                        if ($status -ge 200 -and $status -lt 400) {
+                        # Only 2xx is healthy; an unfollowed 3xx with AllowAutoRedirect=true
+                        # indicates a blocked HTTPS->HTTP downgrade or broken/missing Location.
+                        if ($status -ge 200 -and $status -lt 300) {
                             $results[$item.Url] = [pscustomobject]@{ Url = $item.Url; Ok = $true; Status = $status; Detail = '' }
+                            continue
+                        }
+
+                        if ($status -ge 300 -and $status -lt 400) {
+                            $loc = if ($null -ne $response.Headers.Location) { $response.Headers.Location.ToString() } else { 'missing Location header' }
+                            $results[$item.Url] = [pscustomobject]@{ Url = $item.Url; Ok = $false; Status = $status; Detail = "Unfollowed redirect ($loc)" }
                             continue
                         }
 
@@ -282,6 +377,7 @@ function Test-UrlsConcurrent {
                             $nextWave.Add([pscustomobject]@{
                                     Url     = $item.Url
                                     Clean   = $item.Clean
+                                    Uri     = $item.Uri
                                     Method  = [System.Net.Http.HttpMethod]::Get
                                     Attempt = 0
                                 })
@@ -294,6 +390,7 @@ function Test-UrlsConcurrent {
                             $nextWave.Add([pscustomobject]@{
                                     Url     = $item.Url
                                     Clean   = $item.Clean
+                                    Uri     = $item.Uri
                                     Method  = $item.Method
                                     Attempt = 1
                                 })
@@ -320,6 +417,32 @@ function Test-UrlsConcurrent {
     }
 
     return $results
+}
+
+function Format-ExtractedHash {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string] $Hash
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Hash)) { return $null }
+    $normalized = $Hash.Trim().ToLowerInvariant()
+    $prefix = ''
+    if ($normalized -match '^(md5|sha1|sha256|sha512):(.+)$') {
+        $prefix = $Matches[1]
+        $normalized = $Matches[2]
+    }
+
+    if ($normalized -notmatch '^[a-f0-9]+$') { return $null }
+
+    switch ($normalized.Length) {
+        32 { if ($prefix -and $prefix -ne 'md5') { return $null }; return "md5:$normalized" }
+        40 { if ($prefix -and $prefix -ne 'sha1') { return $null }; return "sha1:$normalized" }
+        64 { if ($prefix -and $prefix -ne 'sha256') { return $null }; return $normalized }
+        128 { if ($prefix -and $prefix -ne 'sha512') { return $null }; return "sha512:$normalized" }
+        default { return $null }
+    }
 }
 
 # Collects (Arch, Url, ExpectedHash, HashConfig) targets from a manifest that
@@ -351,12 +474,16 @@ function Get-AutoupdateHashTargets {
             if ($mode -eq 'download') { continue }
             $cfgUrl = if ($cfg.PSObject.Properties.Name -contains 'url') { [string]$cfg.url } else { '' }
             if ([string]::IsNullOrWhiteSpace($cfgUrl)) { continue }
-            $expectedHash = if ($i -lt $hashList.Count) { [string]$hashList[$i] } else { '' }
-            if ([string]::IsNullOrWhiteSpace($expectedHash)) { continue }
+            $rawExpected = if ($i -lt $hashList.Count) { [string]$hashList[$i] } else { '' }
+            if ([string]::IsNullOrWhiteSpace($rawExpected)) { continue }
+            $normalizedExpected = Format-ExtractedHash -Hash $rawExpected
+            if ([string]::IsNullOrEmpty($normalizedExpected)) {
+                $normalizedExpected = $rawExpected.Trim().ToLowerInvariant()
+            }
             $targets.Add([pscustomobject]@{
                     Arch         = $ArchLabel
                     Url          = [string]$urlList[$i]
-                    ExpectedHash = $expectedHash.ToLowerInvariant()
+                    ExpectedHash = $normalizedExpected
                     HashConfig   = $cfg
                 })
         }
@@ -364,7 +491,8 @@ function Get-AutoupdateHashTargets {
 
     if ($null -ne $Manifest.url -and $null -ne $Manifest.hash) {
         & $addEntries 'default' $Manifest.url $Manifest.hash $topHashConfig
-    } elseif ($null -ne $Manifest.architecture) {
+    }
+    if ($null -ne $Manifest.architecture) {
         foreach ($arch in @('64bit', '32bit', 'arm64')) {
             $archObj = $Manifest.architecture.$arch
             if ($null -eq $archObj -or $null -eq $archObj.url -or $null -eq $archObj.hash) { continue }
@@ -383,57 +511,6 @@ function Get-AutoupdateHashTargets {
     return $targets.ToArray()
 }
 
-function Format-ExtractedHash {
-    param(
-        [AllowNull()]
-        [AllowEmptyString()]
-        [string] $Hash
-    )
-
-    if ([string]::IsNullOrWhiteSpace($Hash)) { return $null }
-    $normalized = $Hash.Trim().ToLowerInvariant()
-    $prefix = ''
-    if ($normalized -match '^(md5|sha1|sha256|sha512):(.+)$') {
-        $prefix = $Matches[1]
-        $normalized = $Matches[2]
-    }
-
-    if ($normalized -notmatch '^[a-f0-9]+$') { return $null }
-
-    switch ($normalized.Length) {
-        32 { if ($prefix -and $prefix -ne 'md5') { return $null }; return "md5:$normalized" }
-        40 { if ($prefix -and $prefix -ne 'sha1') { return $null }; return "sha1:$normalized" }
-        64 { if ($prefix -and $prefix -ne 'sha256') { return $null }; return $normalized }
-        128 { if ($prefix -and $prefix -ne 'sha512') { return $null }; return "sha512:$normalized" }
-        default { return $null }
-    }
-}
-
-function Resolve-ScoopSubstitution {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string] $InputText,
-
-        [Parameter(Mandatory = $true)]
-        [hashtable] $Substitutions,
-
-        [switch] $RegexEscape
-    )
-
-    # Sort keys longest-first so shorter prefixes ($url, $basename) cannot
-    # corrupt longer tokens ($urlNoExt, $basenameNoExt) under randomized
-    # .NET Core hashtable iteration order.
-    $result = $InputText
-    $orderedKeys = @($Substitutions.Keys | Sort-Object { ([string]$_).Length } -Descending)
-    foreach ($key in $orderedKeys) {
-        $val = $Substitutions[$key]
-        if ($null -eq $val) { continue }
-        $replacement = if ($RegexEscape) { [regex]::Escape([string]$val) } else { [string]$val }
-        $result = $result.Replace([string]$key, $replacement)
-    }
-    return $result
-}
-
 function Get-ScoopRemoteFilename {
     param(
         [Parameter(Mandatory = $true)]
@@ -442,7 +519,7 @@ function Get-ScoopRemoteFilename {
 
     $uri = [System.Uri]::new($Url)
     $basename = Split-Path $uri.PathAndQuery -Leaf
-    if ($basename -match '.*[?=]+([\w._-]+)') {
+    if ($basename -match '.*[?=]+([\w.%_-]+)') {
         $basename = $Matches[1]
     }
     if (($basename -notlike '*.*') -or ($basename -match '^[v.\d]+$')) {
@@ -463,8 +540,6 @@ function New-HashSubstitutions {
         [string] $Url
     )
 
-    $firstPart = ($Version.Split('-') | Select-Object -First 1)
-    $lastPart = ($Version.Split('-') | Select-Object -Last 1)
     $originUrl = ($Url -split '#/')[0]
     if ($originUrl -match '#') {
         $originUrl = $originUrl.Substring(0, $originUrl.IndexOf('#'))
@@ -473,29 +548,88 @@ function New-HashSubstitutions {
     $lastSlash = $originUrl.LastIndexOf('/')
     $baseurl = if ($lastSlash -gt 0) { $originUrl.Substring(0, $lastSlash) } else { $originUrl }
 
-    $subs = @{
-        '$version'           = $Version
-        '$dotVersion'        = ($Version -replace '[._-]', '.')
-        '$underscoreVersion' = ($Version -replace '[._-]', '_')
-        '$dashVersion'       = ($Version -replace '[._-]', '-')
-        '$cleanVersion'      = ($Version -replace '[._-]', '')
-        '$majorVersion'      = ($firstPart.Split('.') | Select-Object -First 1)
-        '$minorVersion'      = ($firstPart.Split('.') | Select-Object -Skip 1 -First 1)
-        '$patchVersion'      = ($firstPart.Split('.') | Select-Object -Skip 2 -First 1)
-        '$buildVersion'      = ($firstPart.Split('.') | Select-Object -Skip 3 -First 1)
-        '$preReleaseVersion' = $lastPart
-        '$url'               = $originUrl
-        '$baseurl'           = $baseurl.TrimEnd('/')
-        '$basename'          = $basename
-        '$urlNoExt'          = ($originUrl -replace '\.[^\.\/]*$', '')
-        '$basenameNoExt'     = ($basename -replace '\.[^\.\/]*$', '')
-    }
-    if ($Version -match '(?<head>\d+\.\d+(?:\.\d+)?)(?<tail>.*)') {
-        $subs['$matchHead'] = $Matches['head']
-        $subs['$matchTail'] = $Matches['tail']
-    }
+    $subs = New-VersionSubstitutions -Version $Version
+    $subs['$url'] = $originUrl
+    $subs['$baseurl'] = $baseurl.TrimEnd('/')
+    $subs['$basename'] = $basename
+    $subs['$urlNoExt'] = ($originUrl -replace '\.[^\.\/]*$', '')
+    $subs['$basenameNoExt'] = ($basename -replace '\.[^\.\/]*$', '')
 
     return $subs
+}
+
+# Returns $true if a hash extraction rule (url / regex / find / jsonpath / jp / xpath)
+# still contains unresolved checkver capture placeholders (such as $matchAsset or $match1)
+# after expanding deterministic version/URL tokens and hash regex templates.
+function Test-HashConfigHasUnresolvedVariables {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object] $HashConfig,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable] $Substitutions
+    )
+
+    $templates = @{
+        '$md5'      = ''
+        '$sha1'     = ''
+        '$sha256'   = ''
+        '$sha512'   = ''
+        '$checksum' = ''
+        '$base64'   = ''
+    }
+
+    if ($HashConfig.PSObject.Properties.Name -contains 'url' -and $HashConfig.url) {
+        $expandedUrl = Resolve-ScoopSubstitution -InputText ([string]$HashConfig.url) -Substitutions $Substitutions
+        if ($expandedUrl -cmatch '\$') { return $true }
+    }
+
+    foreach ($prop in @('jsonpath', 'jp', 'xpath')) {
+        if ($HashConfig.PSObject.Properties.Name -contains $prop -and $HashConfig.$prop) {
+            $expandedExpr = Resolve-ScoopSubstitution -InputText ([string]$HashConfig.$prop) -Substitutions $Substitutions
+            # Ignore JSONPath root '$' ('$.' or '$[') while catching '$matchFoo' / '$1'
+            if ($expandedExpr -cmatch '\$[A-Za-z0-9_]') { return $true }
+        }
+    }
+
+    foreach ($prop in @('regex', 'find')) {
+        if ($HashConfig.PSObject.Properties.Name -contains $prop -and $HashConfig.$prop) {
+            $expandedRegex = Resolve-ScoopSubstitution -InputText ([string]$HashConfig.$prop) -Substitutions $templates
+            $expandedRegex = Resolve-ScoopSubstitution -InputText $expandedRegex -Substitutions $Substitutions
+            # Ignore regex end-of-line anchors ('$', '\r?$', '$)', '$|') and escaped '\$';
+            # only flag unescaped '$<identifier>' placeholders.
+            if ($expandedRegex -cmatch '(?<!\\)\$[A-Za-z0-9_]') { return $true }
+        }
+    }
+
+    return $false
+}
+
+function Expand-JsonPathSubstitutions {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $JsonPath,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable] $Substitutions
+    )
+
+    if ($JsonPath -notlike '*=~*') {
+        return Resolve-ScoopSubstitution -InputText $JsonPath -Substitutions $Substitutions
+    }
+
+    # Only regex-escape substitutions inside `=~ /.../` regex literals so ordinary
+    # property lookups like `$.releases['$version']` are not corrupted into `1\.2\.3`.
+    $escapedRegexSegments = [regex]::Replace(
+        $JsonPath,
+        '=~\s*/(?:\\.|[^/])*/[A-Za-z]*',
+        [System.Text.RegularExpressions.MatchEvaluator]{
+            param($m)
+            Resolve-ScoopSubstitution -InputText $m.Value -Substitutions $Substitutions -RegexEscape
+        }
+    )
+
+    return Resolve-ScoopSubstitution -InputText $escapedRegexSegments -Substitutions $Substitutions
 }
 
 # Pure extraction logic mirroring Scoop's lib/autoupdate.ps1 (text/regex, jsonpath,
@@ -528,6 +662,10 @@ function Get-ExtractedHashFromContent {
         ''
     }
 
+    $hasExplicitRegex = (
+        ($HashConfig.PSObject.Properties.Name -contains 'regex' -and -not [string]::IsNullOrEmpty([string]$HashConfig.regex)) -or
+        ($HashConfig.PSObject.Properties.Name -contains 'find' -and -not [string]::IsNullOrEmpty([string]$HashConfig.find))
+    )
     $regex = if ($HashConfig.PSObject.Properties.Name -contains 'regex' -and $HashConfig.regex) {
         [string]$HashConfig.regex
     } elseif ($HashConfig.PSObject.Properties.Name -contains 'find' -and $HashConfig.find) {
@@ -543,7 +681,7 @@ function Get-ExtractedHashFromContent {
             }
             Add-Type -Path $NewtonsoftDllPath
         }
-        $expandedPath = Resolve-ScoopSubstitution -InputText $jsonpath -Substitutions $Substitutions -RegexEscape:($jsonpath -like '*=~*')
+        $expandedPath = Expand-JsonPathSubstitutions -JsonPath $jsonpath -Substitutions $Substitutions
         $settings = [Newtonsoft.Json.JsonSerializerSettings]::new()
         $settings.DateParseHandling = [Newtonsoft.Json.DateParseHandling]::None
         $obj = [Newtonsoft.Json.JsonConvert]::DeserializeObject($Content, $settings)
@@ -555,11 +693,33 @@ function Get-ExtractedHashFromContent {
 
     if ($xpath) {
         $expandedXpath = Resolve-ScoopSubstitution -InputText $xpath -Substitutions $Substitutions
-        [xml]$xml = $Content
+        $xml = [System.Xml.XmlDocument]::new()
+        $xml.XmlResolver = $null
+        $xmlSettings = [System.Xml.XmlReaderSettings]::new()
+        $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Ignore
+        $xmlSettings.XmlResolver = $null
+        $sr = [System.IO.StringReader]::new($Content)
+        $xr = [System.Xml.XmlReader]::Create($sr, $xmlSettings)
+        try {
+            $xml.Load($xr)
+        } finally {
+            $xr.Dispose()
+            $sr.Dispose()
+        }
+
         $nsList = $xml.SelectNodes('//namespace::*[not(. = ../../namespace::*)]')
         $nsmgr = [System.Xml.XmlNamespaceManager]::new($xml.NameTable)
         foreach ($ns in $nsList) {
-            $nsmgr.AddNamespace($ns.LocalName, $ns.Value)
+            if ($ns.LocalName -eq 'xml') { continue }
+            if ($ns.LocalName -eq 'xmlns') {
+                # Default namespace (`xmlns="..."`): XmlNamespaceManager forbids adding
+                # the reserved prefix 'xmlns'; bind it to 'ns' and rewrite unprefixed
+                # XPath element steps to 'ns:<elem>' (matching Scoop's checkver.ps1).
+                $nsmgr.AddNamespace('ns', $ns.Value)
+                $expandedXpath = $expandedXpath -replace '/(?![/@*])([^:/\[\]]+)(?=/|\[|$)', '/ns:$1'
+            } else {
+                $nsmgr.AddNamespace($ns.LocalName, $ns.Value)
+            }
         }
         $node = $xml.SelectSingleNode($expandedXpath, $nsmgr)
         if ($null -eq $node) { return $null }
@@ -567,7 +727,7 @@ function Get-ExtractedHashFromContent {
         return Format-ExtractedHash -Hash $rawText
     }
 
-    # Text / regex extraction (mirrors Scoop's find_hash_in_textfile).
+    # Text / regex extraction.
     $templates = @{
         '$md5'      = '([a-fA-F0-9]{32})'
         '$sha1'     = '([a-fA-F0-9]{40})'
@@ -577,13 +737,28 @@ function Get-ExtractedHashFromContent {
         '$base64'   = '([a-zA-Z0-9+\/=]{24,88})'
     }
 
-    $effectiveRegex = if ([string]::IsNullOrEmpty($regex)) { '^\s*([a-fA-F0-9]+)\s*$' } else { $regex }
-    $effectiveRegex = Resolve-ScoopSubstitution -InputText $effectiveRegex -Substitutions $templates
-    $effectiveRegex = Resolve-ScoopSubstitution -InputText $effectiveRegex -Substitutions $Substitutions -RegexEscape
-
     $hash = $null
-    if ($Content -match $effectiveRegex) {
-        $hash = ($Matches[1] -replace '\s', '')
+    if ($hasExplicitRegex) {
+        # Evaluate explicit manifest regexes with IgnoreCase + Multiline (so `^` and `$`
+        # work on multi-line checksum files even without inline `(?m)`), and NEVER fall
+        # back to $filenameRegex when an explicit regex fails - otherwise a broken
+        # autoupdate.hash.regex would be silently masked during health checks.
+        $effectiveRegex = Resolve-ScoopSubstitution -InputText $regex -Substitutions $templates
+        $effectiveRegex = Resolve-ScoopSubstitution -InputText $effectiveRegex -Substitutions $Substitutions -RegexEscape
+        $m = [regex]::Match(
+            $Content,
+            $effectiveRegex,
+            [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Multiline
+        )
+        if ($m.Success) {
+            $capturedVal = if ($m.Groups.Count -gt 1 -and $m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Value }
+            $hash = ($capturedVal -replace '\s', '')
+        }
+    } else {
+        $bareMatch = [regex]::Match($Content, '\A\s*([a-fA-F0-9]+)\s*\z', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if ($bareMatch.Success) {
+            $hash = ($bareMatch.Groups[1].Value -replace '\s', '')
+        }
     }
 
     if ($hash -and $hash -match '^(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=|[A-Za-z0-9+\/]{4})$') {
@@ -596,11 +771,16 @@ function Get-ExtractedHashFromContent {
         }
     }
 
-    if ([string]::IsNullOrEmpty($hash)) {
+    if (-not $hasExplicitRegex -and [string]::IsNullOrEmpty($hash)) {
         $filenameRegex = '([a-fA-F0-9]{32,128})[\x20\t]+.*$basename(?:\s|$)|$basename[\x20\t]+.*?([a-fA-F0-9]{32,128})'
         $filenameRegex = Resolve-ScoopSubstitution -InputText $filenameRegex -Substitutions $Substitutions -RegexEscape
-        if ($Content -match $filenameRegex) {
-            $hash = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+        $fm = [regex]::Match(
+            $Content,
+            $filenameRegex,
+            [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Multiline
+        )
+        if ($fm.Success) {
+            $hash = if ($fm.Groups[1].Success -and $fm.Groups[1].Value) { $fm.Groups[1].Value } else { $fm.Groups[2].Value }
         } elseif ($Content -match '<hash[^>]+>([a-fA-F0-9]{64})') {
             $hash = $Matches[1]
         }
@@ -609,16 +789,81 @@ function Get-ExtractedHashFromContent {
     return Format-ExtractedHash -Hash $hash
 }
 
+function Read-BoundedHttpText {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Net.Http.HttpContent] $Content,
+
+        [int] $MaxBytes = 5242880
+    )
+
+    $declaredLen = $Content.Headers.ContentLength
+    if ($null -ne $declaredLen -and $declaredLen -gt $MaxBytes) {
+        throw "Response Content-Length ($declaredLen bytes) exceeds max hash-file limit ($MaxBytes bytes)."
+    }
+
+    $stream = $Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+    $ms = [System.IO.MemoryStream]::new()
+    try {
+        $buf = New-Object byte[] 16384
+        $total = 0
+        while ($true) {
+            $read = $stream.Read($buf, 0, $buf.Length)
+            if ($read -le 0) { break }
+            $total += $read
+            if ($total -gt $MaxBytes) {
+                throw "Response body exceeds max hash-file limit ($MaxBytes bytes)."
+            }
+            $ms.Write($buf, 0, $read)
+        }
+        $bytes = $ms.ToArray()
+    } finally {
+        $ms.Dispose()
+        $stream.Dispose()
+    }
+
+    if ($bytes.Length -eq 0) { return '' }
+
+    # Respect UTF-8 / UTF-16 BOMs when present; otherwise decode via charset if valid,
+    # falling back gracefully to UTF-8 so non-standard charset labels never crash PS 5.1.
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        return [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3)
+    }
+    if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+        return [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+    }
+    if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) {
+        return [System.Text.Encoding]::BigEndianUnicode.GetString($bytes, 2, $bytes.Length - 2)
+    }
+
+    $charset = if ($null -ne $Content.Headers.ContentType) { $Content.Headers.ContentType.CharSet } else { $null }
+    if (-not [string]::IsNullOrWhiteSpace($charset)) {
+        $cleanCharset = $charset.Trim('"', '''', ' ')
+        if ($cleanCharset -ieq 'utf8') { $cleanCharset = 'utf-8' }
+        try {
+            $enc = [System.Text.Encoding]::GetEncoding($cleanCharset)
+            return $enc.GetString($bytes)
+        } catch {
+            Write-Verbose "Unknown response charset '$charset'; falling back to UTF-8."
+        }
+    }
+
+    return [System.Text.Encoding]::UTF8.GetString($bytes)
+}
+
 function Get-TextUrlBatch {
     param(
         [Parameter(Mandatory = $true)]
         [AllowEmptyCollection()]
         [string[]] $Urls,
 
-        [Parameter(Mandatory = $true)]
         [System.Net.Http.HttpClient] $Client,
 
         [int] $MaxConcurrency = 8,
+
+        [int] $TimeoutSeconds = 10,
+
+        [int] $MaxBytes = 5242880,
 
         [string] $GitHubToken = ''
     )
@@ -626,82 +871,153 @@ function Get-TextUrlBatch {
     $results = @{}
     if ($Urls.Count -eq 0) { return $results }
 
-    $pending = [System.Collections.Generic.List[object]]::new()
-    foreach ($u in ($Urls | Select-Object -Unique)) {
-        $pending.Add([pscustomobject]@{ Url = $u; Attempt = 0 })
+    # Use a dedicated non-auto-redirect client by default so Authorization / GitHub headers
+    # are never forwarded across cross-host redirects on Windows PowerShell 5.1 (.NET 4.x).
+    $ownsClient = ($null -eq $Client)
+    if ($ownsClient) {
+        $Client = New-HealthHttpClient -TimeoutSeconds $TimeoutSeconds -AllowAutoRedirect $false
     }
 
-    while ($pending.Count -gt 0) {
-        $nextWave = [System.Collections.Generic.List[object]]::new()
-        $needsBackoff = $false
+    try {
+        $pending = [System.Collections.Generic.List[object]]::new()
+        foreach ($u in ($Urls | Select-Object -Unique)) {
+            $parsedUri = $null
+            if (-not [System.Uri]::TryCreate($u, [System.UriKind]::Absolute, [ref]$parsedUri) -or
+                $parsedUri.Scheme -notin @('http', 'https')) {
+                $results[$u] = [pscustomobject]@{ Ok = $false; Status = 'invalid-uri'; Content = ''; Detail = 'Malformed HTTP(S) URI' }
+                continue
+            }
+            $pending.Add([pscustomobject]@{
+                    OriginalUrl = $u
+                    CurrentUri  = $parsedUri
+                    Attempt     = 0
+                    Redirects   = 0
+                })
+        }
 
-        for ($offset = 0; $offset -lt $pending.Count; $offset += $MaxConcurrency) {
-            $end = [Math]::Min($offset + $MaxConcurrency, $pending.Count) - 1
-            $active = [System.Collections.Generic.List[object]]::new()
+        while ($pending.Count -gt 0) {
+            $nextWave = [System.Collections.Generic.List[object]]::new()
+            $needsBackoff = $false
 
-            for ($i = $offset; $i -le $end; $i++) {
-                $item = $pending[$i]
-                $u = $item.Url
-                $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $u)
-                if ($u -match '^https://api\.github\.com/' -and -not [string]::IsNullOrWhiteSpace($GitHubToken)) {
-                    $req.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $GitHubToken)
-                    $req.Headers.TryAddWithoutValidation('X-GitHub-Api-Version', '2022-11-28') | Out-Null
+            for ($offset = 0; $offset -lt $pending.Count; $offset += $MaxConcurrency) {
+                $end = [Math]::Min($offset + $MaxConcurrency, $pending.Count) - 1
+                $active = [System.Collections.Generic.List[object]]::new()
+
+                for ($i = $offset; $i -le $end; $i++) {
+                    $item = $pending[$i]
+                    $req = $null
+                    try {
+                        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $item.CurrentUri)
+                        if ($item.CurrentUri.Host -ieq 'api.github.com' -and -not [string]::IsNullOrWhiteSpace($GitHubToken)) {
+                            $req.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $GitHubToken)
+                            $req.Headers.TryAddWithoutValidation('X-GitHub-Api-Version', '2022-11-28') | Out-Null
+                        }
+                        $task = $Client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+                        $active.Add([pscustomobject]@{
+                                Item    = $item
+                                Request = $req
+                                Task    = $task
+                            })
+                    } catch {
+                        if ($null -ne $req) { $req.Dispose() }
+                        $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $false; Status = 'Error'; Content = ''; Detail = $_.Exception.Message }
+                    }
                 }
-                $task = $Client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseContentRead)
-                $active.Add([pscustomobject]@{
-                        Item    = $item
-                        Request = $req
-                        Task    = $task
-                    })
-            }
 
-            $tasks = [System.Threading.Tasks.Task[]]@($active | ForEach-Object { $_.Task })
-            try {
-                [System.Threading.Tasks.Task]::WaitAll($tasks)
-            } catch [System.AggregateException] {
-                Write-Verbose "One or more hash-source fetches in wave faulted: $($_.Exception.Message)"
-            }
+                if ($active.Count -gt 0) {
+                    $tasks = [System.Threading.Tasks.Task[]]@($active | ForEach-Object { $_.Task })
+                    try {
+                        [System.Threading.Tasks.Task]::WaitAll($tasks)
+                    } catch [System.AggregateException] {
+                        Write-Verbose "One or more hash-source fetches in wave faulted: $($_.Exception.Message)"
+                    }
+                }
 
-            foreach ($entry in $active) {
-                $item = $entry.Item
-                $response = $null
-                try {
-                    if ($entry.Task.IsFaulted -or $entry.Task.IsCanceled) {
-                        if ($item.Attempt -eq 0) {
-                            $needsBackoff = $true
-                            $nextWave.Add([pscustomobject]@{ Url = $item.Url; Attempt = 1 })
+                foreach ($entry in $active) {
+                    $item = $entry.Item
+                    $response = $null
+                    try {
+                        if ($entry.Task.IsFaulted -or $entry.Task.IsCanceled) {
+                            if ($item.Attempt -eq 0) {
+                                $needsBackoff = $true
+                                $nextWave.Add([pscustomobject]@{
+                                        OriginalUrl = $item.OriginalUrl
+                                        CurrentUri  = $item.CurrentUri
+                                        Attempt     = 1
+                                        Redirects   = $item.Redirects
+                                    })
+                                continue
+                            }
+                            $errMsg = if ($entry.Task.IsFaulted -and $entry.Task.Exception) {
+                                $entry.Task.Exception.GetBaseException().Message
+                            } else {
+                                'Request timed out'
+                            }
+                            $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $false; Status = 'Error'; Content = ''; Detail = $errMsg }
                             continue
                         }
-                        $errMsg = if ($entry.Task.IsFaulted -and $entry.Task.Exception) {
-                            $entry.Task.Exception.GetBaseException().Message
-                        } else {
-                            'Request timed out'
+
+                        $response = $entry.Task.Result
+                        $status = [int]$response.StatusCode
+
+                        if ($status -in @(301, 302, 303, 307, 308)) {
+                            $loc = $response.Headers.Location
+                            if ($null -eq $loc) {
+                                $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $false; Status = $status; Content = ''; Detail = "HTTP $status without Location header" }
+                                continue
+                            }
+                            $nextUri = if ($loc.IsAbsoluteUri) { $loc } else { [System.Uri]::new($item.CurrentUri, $loc) }
+                            if ($nextUri.Scheme -notin @('http', 'https') -or ($item.CurrentUri.Scheme -eq 'https' -and $nextUri.Scheme -eq 'http')) {
+                                $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $false; Status = $status; Content = ''; Detail = "Blocked unsafe redirect to '$($nextUri.AbsoluteUri)'" }
+                                continue
+                            }
+                            if ($item.Redirects -ge 5) {
+                                $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $false; Status = $status; Content = ''; Detail = 'Exceeded maximum redirects (5)' }
+                                continue
+                            }
+                            $nextWave.Add([pscustomobject]@{
+                                    OriginalUrl = $item.OriginalUrl
+                                    CurrentUri  = $nextUri
+                                    Attempt     = 0
+                                    Redirects   = ($item.Redirects + 1)
+                                })
+                            continue
                         }
-                        $results[$item.Url] = [pscustomobject]@{ Ok = $false; Status = 'Error'; Content = ''; Detail = $errMsg }
-                        continue
+
+                        if ($status -ge 200 -and $status -lt 300) {
+                            try {
+                                $text = Read-BoundedHttpText -Content $response.Content -MaxBytes $MaxBytes
+                                $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $true; Status = $status; Content = $text; Detail = '' }
+                            } catch {
+                                $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $false; Status = 'Error'; Content = ''; Detail = $_.Exception.Message }
+                            }
+                        } elseif (($status -eq 429 -or $status -ge 500) -and $item.Attempt -eq 0) {
+                            $needsBackoff = $true
+                            $nextWave.Add([pscustomobject]@{
+                                    OriginalUrl = $item.OriginalUrl
+                                    CurrentUri  = $item.CurrentUri
+                                    Attempt     = 1
+                                    Redirects   = $item.Redirects
+                                })
+                        } else {
+                            $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $false; Status = $status; Content = ''; Detail = "HTTP $status" }
+                        }
+                    } finally {
+                        if ($null -ne $response) { $response.Dispose() }
+                        $entry.Request.Dispose()
                     }
-                    $response = $entry.Task.Result
-                    $status = [int]$response.StatusCode
-                    if ($status -ge 200 -and $status -lt 300) {
-                        $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-                        $results[$item.Url] = [pscustomobject]@{ Ok = $true; Status = $status; Content = $text; Detail = '' }
-                    } elseif (($status -eq 429 -or $status -ge 500) -and $item.Attempt -eq 0) {
-                        $needsBackoff = $true
-                        $nextWave.Add([pscustomobject]@{ Url = $item.Url; Attempt = 1 })
-                    } else {
-                        $results[$item.Url] = [pscustomobject]@{ Ok = $false; Status = $status; Content = ''; Detail = "HTTP $status" }
-                    }
-                } finally {
-                    if ($null -ne $response) { $response.Dispose() }
-                    $entry.Request.Dispose()
                 }
             }
-        }
 
-        if ($nextWave.Count -gt 0 -and $needsBackoff) {
-            Start-Sleep -Milliseconds 500
+            if ($nextWave.Count -gt 0 -and $needsBackoff) {
+                Start-Sleep -Milliseconds 500
+            }
+            $pending = $nextWave
         }
-        $pending = $nextWave
+    } finally {
+        if ($ownsClient -and $null -ne $Client) {
+            $Client.Dispose()
+        }
     }
 
     return $results
@@ -712,19 +1028,22 @@ if ($MyInvocation.InvocationName -ne '.') {
     # config properties; under StrictMode that becomes a terminating error.
     $ErrorActionPreference = 'Stop'
 
-    $Dir = (Resolve-Path -LiteralPath $Dir).Path
+    $Dir = (Resolve-Path -LiteralPath $Dir).ProviderPath
     . (Join-Path $PSScriptRoot '_forward-dir.ps1')
     $null = Initialize-ScoopEnvironment
 
-    $manifests = @(Get-ChildItem -LiteralPath $Dir -Filter *.json | Sort-Object Name)
+    $manifests = @(Get-ChildItem -LiteralPath $Dir -Filter *.json -File | Sort-Object Name)
     $parsedManifests = [ordered]@{}
+    $parseErrors = [System.Collections.Generic.List[string]]::new()
     $expected = [System.Collections.Generic.List[string]]::new()
     foreach ($file in $manifests) {
         $m = $null
         try {
             $m = [System.IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json -ErrorAction Stop
         } catch {
-            Write-Warning "Failed to parse manifest '$($file.Name)': $($_.Exception.Message)"
+            $msg = "Invalid manifest JSON in '$($file.Name)': $($_.Exception.Message)"
+            Write-Warning $msg
+            $parseErrors.Add($msg)
         }
         $parsedManifests[$file.BaseName] = $m
         if ($null -ne $m -and $null -ne $m.checkver) {
@@ -752,7 +1071,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     # hides a silent no-op (which detect-outdated -SkipUpdated cannot detect).
     $missingApps = @($expected | Where-Object { -not $reported.Contains($_) })
     $missingErrors = @($missingApps | ForEach-Object { "No checkver output for '$_'." })
-    $allErrors = @(@($checkverErrors) + @($missingErrors) | Select-Object -Unique)
+    $allErrors = @(@($parseErrors) + @($checkverErrors) + @($missingErrors) | Select-Object -Unique)
 
     $urlFailures = [System.Collections.Generic.List[object]]::new()
     $autoupdateFailures = [System.Collections.Generic.List[object]]::new()
@@ -766,6 +1085,8 @@ if ($MyInvocation.InvocationName -ne '.') {
     $httpClient = New-HealthHttpClient -TimeoutSeconds 10
     try {
         # 1. Concurrent URL-level validation: current download URLs & autoupdate templates.
+        #    Always record every per-manifest job for accurate counts and per-app failure
+        #    attribution, while using $testedUrls ONLY to deduplicate HTTP probes by clean URL.
         if (-not $SkipUrlChecks) {
             $outdatedByApp = @{}
             foreach ($item in $outdated) {
@@ -783,9 +1104,14 @@ if ($MyInvocation.InvocationName -ne '.') {
 
                 foreach ($u in (Get-ManifestUrls -Manifest $m)) {
                     $clean = ($u -split '#/')[0]
-                    if (-not $testedUrls.Add($clean)) { continue }
-                    $currentJobs.Add([pscustomobject]@{ App = $file.BaseName; Url = $u })
-                    $urlsToProbe.Add($u)
+                    $currentJobs.Add([pscustomobject]@{
+                            App   = $file.BaseName
+                            Url   = $u
+                            Clean = $clean
+                        })
+                    if ($testedUrls.Add($clean)) {
+                        $urlsToProbe.Add($clean)
+                    }
                 }
 
                 if ($null -ne $m.autoupdate) {
@@ -802,40 +1128,42 @@ if ($MyInvocation.InvocationName -ne '.') {
                             continue
                         }
                         $clean = ($expanded -split '#/')[0]
-                        if (-not $testedUrls.Add($clean)) { continue }
                         $autoupdateJobs.Add([pscustomobject]@{
                                 App     = $file.BaseName
                                 Version = $versionForTemplate
                                 Url     = $expanded
+                                Clean   = $clean
                             })
-                        $urlsToProbe.Add($expanded)
+                        if ($testedUrls.Add($clean)) {
+                            $urlsToProbe.Add($clean)
+                        }
                     }
                 }
             }
 
             $urlChecked = $currentJobs.Count
             $autoupdateChecked = $autoupdateJobs.Count
-            Write-Host "Probing $($urlsToProbe.Count) unique URL(s) (concurrency: $MaxConcurrency)..." -ForegroundColor Cyan
+            Write-Host "Probing $($urlsToProbe.Count) unique URL(s) across $urlChecked current and $autoupdateChecked autoupdate target(s) (concurrency: $MaxConcurrency)..." -ForegroundColor Cyan
             $probeResults = Test-UrlsConcurrent -Urls $urlsToProbe.ToArray() -MaxConcurrency $MaxConcurrency -Client $httpClient
 
             foreach ($job in $currentJobs) {
-                $r = $probeResults[$job.Url]
+                $r = $probeResults[$job.Clean]
                 if ($null -ne $r -and -not $r.Ok) {
                     $urlFailures.Add([pscustomobject]@{
                             App    = $job.App
-                            Url    = $r.Url
+                            Url    = $job.Url
                             Status = $r.Status
                             Detail = $r.Detail
                         })
                 }
             }
             foreach ($job in $autoupdateJobs) {
-                $r = $probeResults[$job.Url]
+                $r = $probeResults[$job.Clean]
                 if ($null -ne $r -and -not $r.Ok) {
                     $autoupdateFailures.Add([pscustomobject]@{
                             App     = $job.App
                             Version = $job.Version
-                            Url     = $r.Url
+                            Url     = $job.Url
                             Status  = $r.Status
                             Detail  = $r.Detail
                         })
@@ -856,12 +1184,12 @@ if ($MyInvocation.InvocationName -ne '.') {
 
                 foreach ($target in (Get-AutoupdateHashTargets -Manifest $m)) {
                     $subs = New-HashSubstitutions -Version ([string]$m.version) -Url $target.Url
-                    $hashUrl = Resolve-ScoopSubstitution -InputText ([string]$target.HashConfig.url) -Substitutions $subs
-                    if ($hashUrl -match '\$') {
-                        # Contains unresolved checkver capture variable (e.g. $matchFoo)
+                    if (Test-HashConfigHasUnresolvedVariables -HashConfig $target.HashConfig -Substitutions $subs) {
+                        # Contains unresolved checkver capture variable (e.g. $matchAsset) in url or rule
                         $hashSkipped++
                         continue
                     }
+                    $hashUrl = Resolve-ScoopSubstitution -InputText ([string]$target.HashConfig.url) -Substitutions $subs
                     $hashJobs.Add([pscustomobject]@{
                             App          = $file.BaseName
                             Arch         = $target.Arch
@@ -877,16 +1205,17 @@ if ($MyInvocation.InvocationName -ne '.') {
             $hashChecked = $hashJobs.Count
             if ($hashChecked -gt 0) {
                 Write-Host "Pre-checking $hashChecked autoupdate.hash rule(s) across $(($hashSourceUrls | Select-Object -Unique).Count) source URL(s)..." -ForegroundColor Cyan
-                $fetchedSources = Get-TextUrlBatch -Urls $hashSourceUrls.ToArray() -Client $httpClient -MaxConcurrency $MaxConcurrency -GitHubToken $ghToken
+                $fetchedSources = Get-TextUrlBatch -Urls $hashSourceUrls.ToArray() -MaxConcurrency $MaxConcurrency -GitHubToken $ghToken
 
                 foreach ($job in $hashJobs) {
                     $resp = $fetchedSources[$job.HashUrl]
                     if ($null -eq $resp -or -not $resp.Ok) {
+                        $detailText = if ($null -ne $resp) { $resp.Detail } else { 'No response recorded' }
                         $hashFailures.Add([pscustomobject]@{
                                 App     = $job.App
                                 Arch    = $job.Arch
                                 HashUrl = $job.HashUrl
-                                Reason  = "Failed to fetch hash source ($($resp.Detail))"
+                                Reason  = "Failed to fetch hash source ($detailText)"
                             })
                         continue
                     }
@@ -931,6 +1260,9 @@ if ($MyInvocation.InvocationName -ne '.') {
     [void]$sb.AppendLine("Generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss K')")
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine("- Manifests with checkver: $($expected.Count)")
+    if ($parseErrors.Count -gt 0) {
+        [void]$sb.AppendLine("- Manifest JSON parse errors: $($parseErrors.Count)")
+    }
     [void]$sb.AppendLine("- Apps with output: $($reported.Count)")
     [void]$sb.AppendLine("- Silent no-ops: $($missingErrors.Count)")
     [void]$sb.AppendLine("- Checkver errors: $($checkverErrors.Count)")
@@ -951,6 +1283,14 @@ if ($MyInvocation.InvocationName -ne '.') {
     if (-not $hasAnyFinding) {
         [void]$sb.AppendLine('All manifests check successfully; no drift, checkver errors, URL failures, or hash extraction failures.')
     } else {
+        if ($parseErrors.Count -gt 0) {
+            [void]$sb.AppendLine('### Manifest JSON parse errors')
+            [void]$sb.AppendLine('')
+            foreach ($err in $parseErrors) {
+                [void]$sb.AppendLine("- $err")
+            }
+            [void]$sb.AppendLine('')
+        }
         if ($missingErrors.Count -gt 0) {
             [void]$sb.AppendLine('### Silent checkver no-ops')
             [void]$sb.AppendLine('')
@@ -1014,12 +1354,27 @@ if ($MyInvocation.InvocationName -ne '.') {
     # Build a deterministic failure fingerprint covering only the failure classes
     # that fail this invocation (respecting -IgnoreDrift and -IgnoreCheckverErrors).
     $fpParts = [System.Collections.Generic.List[string]]::new()
+    foreach ($pe in ($parseErrors | Sort-Object)) {
+        if ($pe -match "'([^']+\.json)'") {
+            $fpParts.Add("parse:$($Matches[1])")
+        } else {
+            $fpParts.Add("parse:$(($pe -replace '\s+', ' ').Trim())")
+        }
+    }
     foreach ($app in ($missingApps | Sort-Object)) {
         $fpParts.Add("noop:$app")
     }
     if (-not $IgnoreCheckverErrors) {
         foreach ($err in ($checkverErrors | Sort-Object)) {
-            $errKey = if ($err -match '^([\w*][\w.-]*):') { $Matches[1] } else { ($err -replace '\s+', ' ').Trim() }
+            $errKey = if ($err -match '^(?:ERROR[:\s]+)?Could not update\s+([\w][\w.+@-]*)') {
+                $Matches[1]
+            } elseif ($err -match '^ERROR[:\s]+([\w][\w.+@-]*)\s+checkver\b') {
+                $Matches[1]
+            } elseif ($err -match '^(?!ERROR\b)([\w*][\w.+@-]*):') {
+                $Matches[1]
+            } else {
+                ($err -replace '\s+', ' ').Trim()
+            }
             $fpParts.Add("checkver:$errKey")
         }
     }
@@ -1029,13 +1384,13 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
     }
     foreach ($f in ($urlFailures | Sort-Object App, Url)) {
-        $fpParts.Add("url:$($f.App):$($f.Status)")
+        $fpParts.Add("url:$($f.App):$($f.Status):$(($f.Url -split '#/')[0])")
     }
     foreach ($f in ($autoupdateFailures | Sort-Object App, Url)) {
-        $fpParts.Add("autoupdate:$($f.App)@$($f.Version):$($f.Status)")
+        $fpParts.Add("autoupdate:$($f.App)@$($f.Version):$($f.Status):$(($f.Url -split '#/')[0])")
     }
-    foreach ($f in ($hashFailures | Sort-Object App, Arch)) {
-        $fpParts.Add("hash:$($f.App):$($f.Arch)")
+    foreach ($f in ($hashFailures | Sort-Object App, Arch, HashUrl)) {
+        $fpParts.Add("hash:$($f.App):$($f.Arch):$($f.HashUrl)")
     }
     $fingerprint = ($fpParts | Select-Object -Unique) -join '|'
 
@@ -1061,6 +1416,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
 
     $shouldFail = (
+        $parseErrors.Count -gt 0 -or
         $missingErrors.Count -gt 0 -or
         $urlFailures.Count -gt 0 -or
         $autoupdateFailures.Count -gt 0 -or
