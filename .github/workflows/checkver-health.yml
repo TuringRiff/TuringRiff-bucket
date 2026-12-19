@@ -8,17 +8,20 @@ on:
 
 concurrency:
   group: checkver-health
-  cancel-in-progress: true
+  # Serialize alert-issue mutations instead of cancelling an in-flight reconciliation.
+  cancel-in-progress: false
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   health:
     name: Checkver health
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
     steps:
       - name: Checkout
         id: checkout
@@ -43,7 +46,7 @@ jobs:
           .\bin\checkver-health.ps1 -Dir .\bucket -SummaryPath .\checkver-health-summary.md -IgnoreDrift -IgnoreCheckverErrors
 
       - name: Upload health summary
-        if: always()
+        if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checkver-health-summary

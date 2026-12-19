@@ -5,29 +5,7 @@ on:
     branches:
       - 'main'
       - 'master'
-    paths:
-      - 'bucket/**'
-      - 'bin/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'Scoop-Bucket.Tests.ps1'
-      - 'PSScriptAnalyzerSettings.psd1'
-      - '.github/actions/**'
-      - '.github/workflows/**'
-      - '.github/dependabot.yml'
-      - '.github/ISSUE_TEMPLATE/**'
   pull_request:
-    paths:
-      - 'bucket/**'
-      - 'bin/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'Scoop-Bucket.Tests.ps1'
-      - 'PSScriptAnalyzerSettings.psd1'
-      - '.github/actions/**'
-      - '.github/workflows/**'
-      - '.github/dependabot.yml'
-      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
 
 concurrency:
@@ -45,32 +23,39 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Validate YAML and embedded scripts
+      - name: Validate YAML, embedded JS, and inline PowerShell AST
         shell: bash
         run: |
           python3 - <<'PY'
-          import glob, subprocess, tempfile, yaml
+          import glob, json, subprocess, tempfile, yaml
 
           files = sorted(
               glob.glob('.github/**/*.yml', recursive=True)
               + glob.glob('.github/**/*.yaml', recursive=True)
           )
+          ps_blocks = []
+          js_count = 0
           for path in files:
               with open(path, 'r', encoding='utf-8') as f:
                   data = yaml.safe_load(f)
               if not isinstance(data, dict):
                   continue
-              step_lists = []
+              step_collections = []
               if isinstance(data.get('runs'), dict):
-                  step_lists.append(data['runs'].get('steps') or [])
+                  step_collections.append(('', data['runs'].get('steps') or []))
               if isinstance(data.get('jobs'), dict):
-                  for job in data['jobs'].values():
+                  for job_id, job in data['jobs'].items():
                       if isinstance(job, dict):
-                          step_lists.append(job.get('steps') or [])
-              for steps in step_lists:
-                  for step in steps:
+                          default_shell = ((job.get('defaults') or {}).get('run') or {}).get('shell', '')
+                          step_collections.append((str(default_shell), job.get('steps') or [], str(job_id)))
+              for entry in step_collections:
+                  default_shell = entry[0]
+                  steps = entry[1]
+                  scope = f"{path}:{entry[2]}" if len(entry) > 2 else path
+                  for idx, step in enumerate(steps):
                       if not isinstance(step, dict):
                           continue
+                      step_name = step.get('name') or f"step#{idx + 1}"
                       uses = str(step.get('uses', ''))
                       script = (step.get('with') or {}).get('script')
                       if uses.startswith('actions/github-script') and script:
@@ -78,11 +63,44 @@ jobs:
                               jsf.write(f'(async () => {{\n{script}\n}})();\n')
                               jsf.flush()
                               subprocess.run(['node', '--check', jsf.name], check=True)
-          print(f'Validated {len(files)} YAML file(s) and embedded github-script JS.')
+                              js_count += 1
+                      run_cmd = step.get('run')
+                      shell_name = str(step.get('shell') or default_shell).strip().lower()
+                      if isinstance(run_cmd, str) and (
+                          shell_name in ('pwsh', 'powershell') or '${{ matrix.shell }}' in shell_name
+                      ):
+                          # Replace GitHub Actions `${{ ... }}` expressions with a valid PS string
+                          # literal token so expression interpolation does not cause false parse errors.
+                          import re
+                          sanitized = re.sub(r'\$\{\{.*?\}\}', 'GHA_EXPR', run_cmd, flags=re.DOTALL)
+                          ps_blocks.append({'location': f"{scope} -> {step_name}", 'code': sanitized})
+
+          if ps_blocks:
+              with tempfile.NamedTemporaryFile('w', suffix='.json', encoding='utf-8') as pf:
+                  json.dump(ps_blocks, pf)
+                  pf.flush()
+                  pwsh_cmd = (
+                      "$blocks = Get-Content -LiteralPath $args[0] -Raw -Encoding utf8 | ConvertFrom-Json; "
+                      "$failed = $false; "
+                      "foreach ($b in $blocks) { "
+                      "  $errs = $null; "
+                      "  $null = [System.Management.Automation.Language.Parser]::ParseInput($b.code, [ref]$null, [ref]$errs); "
+                      "  if ($errs.Count -gt 0) { "
+                      "    $failed = $true; "
+                      "    foreach ($e in $errs) { Write-Host \"PowerShell syntax error in [$($b.location)]: $($e.Message)\" -ForegroundColor Red } "
+                      "  } "
+                      "} "
+                      "if ($failed) { exit 1 }"
+                  )
+                  subprocess.run(['pwsh', '-NoProfile', '-Command', pwsh_cmd, pf.name], check=True)
+
+          print(f'Validated {len(files)} YAML file(s), {js_count} github-script block(s), and {len(ps_blocks)} inline PowerShell block(s).')
           PY
       - name: Run actionlint
         shell: bash
         env:
+          # Pinned binary download with SHA-256 verification (Dependabot only tracks
+          # `uses:` actions, so bump version + sha256 together when upgrading actionlint).
           ACTIONLINT_VERSION: 1.7.12
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
@@ -93,6 +111,13 @@ jobs:
           echo "${ACTIONLINT_SHA256}  $tmp/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp" actionlint
           "$tmp/actionlint" -color
+      - name: Run markdownlint
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
+        with:
+          config: .markdownlint.json
+          globs: |
+            **/*.md
+            !.git/**
 
   lint:
     name: Lint

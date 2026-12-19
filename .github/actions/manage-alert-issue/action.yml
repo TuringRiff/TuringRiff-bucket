@@ -70,6 +70,7 @@ runs:
       with:
         github-token: ${{ inputs.token }}
         script: |
+          const crypto = require('crypto');
           const fs = require('fs');
           const { owner, repo } = context.repo;
           const label = (process.env.ALERT_LABEL || '').trim();
@@ -93,10 +94,50 @@ runs:
 
           const markerPrefix = '<!-- alert-fingerprint: ';
           const markerSuffix = ' -->';
+          const MAX_RAW_FINGERPRINT_CHARS = 240;
+
+          // Collapse CR/LF and comment terminators into a single-line token, and hash
+          // long fingerprints with SHA-256 so the marker can never span multiple lines
+          // or blow past GitHub's 65,536-character issue body limit.
+          const normalizeFingerprint = (fp) => {
+            if (!fp) return '';
+            const singleLine = String(fp)
+              .replace(/[\r\n]+/g, ' ')
+              .replace(/-->/g, '-- >')
+              .trim();
+            if (!singleLine) return '';
+            if (singleLine.length <= MAX_RAW_FINGERPRINT_CHARS) {
+              return singleLine;
+            }
+            const digest = crypto.createHash('sha256').update(singleLine, 'utf8').digest('hex');
+            return `sha256:${digest}`;
+          };
+
+          // Match only the trailing footer marker (or the last marker in legacy bodies)
+          // so literal `<!-- alert-fingerprint: ... -->` text inside error logs cannot spoof it.
           const extractFingerprint = (text) => {
             if (!text) return null;
-            const match = text.match(/<!--\s*alert-fingerprint:\s*([^\r\n]*?)\s*-->/);
-            return match ? match[1].trim() : null;
+            const anchored = text.match(/<!--\s*alert-fingerprint:\s*([^\r\n]*?)\s*-->\s*$/);
+            if (anchored) return anchored[1].trim();
+            const matches = [...text.matchAll(/<!--\s*alert-fingerprint:\s*([^\r\n]*?)\s*-->/g)];
+            return matches.length > 0 ? matches[matches.length - 1][1].trim() : null;
+          };
+
+          const closeUnbalancedCodeFence = (markdown) => {
+            const lines = markdown.split(/\r?\n/);
+            let openFence = null;
+            for (const line of lines) {
+              const m = line.match(/^\s*(`{3,}|~{3,})/);
+              if (!m) continue;
+              const ch = m[1][0];
+              const len = m[1].length;
+              if (!openFence) {
+                openFence = { ch, len };
+              } else if (openFence.ch === ch && len >= openFence.len && /^\s*(`{3,}|~{3,})\s*$/.test(line)) {
+                openFence = null;
+              }
+            }
+            return openFence ? `\n${openFence.ch.repeat(openFence.len)}` : '';
           };
 
           const rawIssues = await github.paginate(github.rest.issues.listForRepo, {
@@ -137,9 +178,14 @@ runs:
           }
 
           // Ensure label exists before creating/updating an alert issue.
+          // Only create on 404, and only ignore 422 (already_exists race) on create;
+          // rethrow real API failures (401/403/5xx).
           try {
             await github.rest.issues.getLabel({ owner, repo, name: label });
-          } catch {
+          } catch (err) {
+            if (!err || err.status !== 404) {
+              throw err;
+            }
             try {
               await github.rest.issues.createLabel({
                 owner,
@@ -148,8 +194,11 @@ runs:
                 color: labelColor,
                 description: labelDescription
               });
-            } catch (e) {
-              console.log(`createLabel(${label}) skipped:`, e.message);
+            } catch (createErr) {
+              if (!createErr || createErr.status !== 422) {
+                throw createErr;
+              }
+              console.log(`createLabel(${label}) already exists (422 race); continuing.`);
             }
           }
 
@@ -160,16 +209,22 @@ runs:
 
           const MAX_ISSUE_BODY_CHARS = 65000;
           const TRUNCATION_NOTICE = '\n\n---\n_Output truncated to fit GitHub issue body limit; see the Actions run log/artifact for the full report._';
-          const buildBody = (rawBody, fp) => {
-            const cleaned = rawBody.replace(/\r?\n*<!--\s*alert-fingerprint:[^\r\n]*?-->\s*$/m, '').trimEnd();
-            const safeFp = fp ? fp.replace(/-->/g, '-- >') : '';
+          const normalizedFingerprint = normalizeFingerprint(fingerprint);
+
+          const buildBody = (rawBody, safeFp) => {
+            const cleaned = String(rawBody || '')
+              .replace(/(?:\r?\n)*<!--\s*alert-fingerprint:[\s\S]*?-->\s*$/, '')
+              .trimEnd();
             const footer = safeFp ? `\n\n${markerPrefix}${safeFp}${markerSuffix}\n` : '\n';
             const budget = MAX_ISSUE_BODY_CHARS - footer.length;
             if (cleaned.length <= budget) {
               return `${cleaned}${footer}`;
             }
-            const sliceBudget = Math.max(0, budget - TRUNCATION_NOTICE.length);
-            return `${cleaned.slice(0, sliceBudget).trimEnd()}${TRUNCATION_NOTICE}${footer}`;
+            // Reserve 16 extra chars in case we need to close an interrupted code fence (`\n``` `).
+            const sliceBudget = Math.max(0, budget - TRUNCATION_NOTICE.length - 16);
+            const sliced = cleaned.slice(0, sliceBudget).trimEnd();
+            const fenceFix = closeUnbalancedCodeFence(sliced);
+            return `${sliced}${fenceFix}${TRUNCATION_NOTICE}${footer}`;
           };
 
           let body = process.env.ALERT_BODY || '';
@@ -180,12 +235,11 @@ runs:
               console.log(`body_file "${bodyFile}" could not be read (${e.message}); falling back to body input.`);
             }
           }
-          body = buildBody(body, fingerprint);
+          body = buildBody(body, normalizedFingerprint);
 
           if (openIssues.length > 0) {
             const [primary, ...duplicates] = openIssues;
-            const previousFingerprint = extractFingerprint(primary.body);
-            const normalizedFingerprint = fingerprint.replace(/-->/g, '-- >');
+            const previousFingerprint = normalizeFingerprint(extractFingerprint(primary.body) || '');
 
             await github.rest.issues.update({
               owner,

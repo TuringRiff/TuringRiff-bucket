@@ -3,8 +3,9 @@ updates:
   - package-ecosystem: github-actions
     # "/" only covers .github/workflows. Composite actions under
     # .github/actions are silently skipped, so their pinned dependencies
-    # (actions/cache in setup-scoop) never get update PRs. The "**/*" glob
-    # recurses; a bare "*" would only reach one level down.
+    # (e.g. actions/cache in setup-scoop, actions/github-script in
+    # manage-alert-issue) never get update PRs. The "**/*" glob recurses;
+    # a bare "*" would only reach one level down.
     directories:
       - /
       - /.github/actions/**/*

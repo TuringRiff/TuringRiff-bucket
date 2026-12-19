@@ -8,17 +8,20 @@ on:
 
 concurrency:
   group: excavator
-  cancel-in-progress: true
+  # Never cancel an active state-mutating run mid-push or mid-issue-reconcile.
+  cancel-in-progress: false
 
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 jobs:
   excavate:
     name: Excavate
     runs-on: windows-latest
     timeout-minutes: 25
+    permissions:
+      contents: write
+      issues: write
     steps:
       - name: Checkout
         id: checkout
@@ -56,9 +59,12 @@ jobs:
   detect-outdated:
     name: Detect outdated manifests
     needs: excavate
-    if: always() && needs.excavate.result != 'cancelled'
+    if: always() && !cancelled() && needs.excavate.result != 'cancelled'
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
     steps:
       - name: Checkout
         id: checkout
@@ -98,7 +104,7 @@ jobs:
 
       - name: Detect residual outdated manifests
         id: detect
-        if: always() && steps.validate.outcome != 'cancelled' && steps.validate.outcome != 'skipped'
+        if: always() && !cancelled() && steps.validate.outcome != 'cancelled' && steps.validate.outcome != 'skipped'
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -107,7 +113,7 @@ jobs:
           .\bin\detect-outdated.ps1 -Dir .\bucket -SummaryPath .\outdated-summary.md
 
       - name: Upload drift summary
-        if: always()
+        if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: outdated-summary
