@@ -2,21 +2,29 @@
     "version": "2.0.0",
     "description": "An open-source screen recorder and editor for walkthroughs, demos, product videos, and more.",
     "homepage": "https://recordly.dev/",
-    "license": "AGPL-3.0-only",
+    "license": {
+        "identifier": "Proprietary",
+        "url": "https://github.com/webadderallorg/Recordly/blob/main/build/recordly-official-license.txt"
+    },
+    "notes": [
+        "Official Recordly 2.0+ binaries are free for personal, non-commercial use; commercial use requires a Recordly Cloud subscription or desktop licence (self-built source builds remain AGPL-3.0-only).",
+        "Settings and recordings metadata are persisted under '$persist_dir\\AppData' (linked from '%APPDATA%\\Recordly') and removed by 'scoop uninstall -p recordly'.",
+        "Close Recordly before running 'scoop update recordly' or 'scoop uninstall recordly'."
+    ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/webadderallorg/Recordly/releases/download/v2.0.0/Recordly-windows-x64.exe#/dl.7z",
-            "hash": "1f5ebfc2a6f5448f4266ebfd4c97f7f4eff14285140298b16aae9bc6519cc834"
+            "url": "https://github.com/webadderallorg/Recordly/releases/download/v2.0.0/Recordly-windows-x64.zip",
+            "hash": "2bd913713b94d8047e024f2146a988de656a1535cda08df151d806675e5c4031"
         }
     },
-    "installer": {
-        "script": [
-            "Expand-7zipArchive \"$dir\\`$PLUGINSDIR\\app-64.7z\" \"$dir\"",
-            "Remove-Item \"$dir\\`$*\", \"$dir\\resources\\app-update.yml\" -Force -Recurse -ErrorAction SilentlyContinue | Out-Null",
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "New-PersistDirectory \"$env:APPDATA\\Recordly\" \"$persist_dir\\AppData\" -Migrate"
-        ]
-    },
+    "pre_install": [
+        "$updateYml = Join-Path $dir 'resources\\app-update.yml'",
+        "if (Test-Path -LiteralPath $updateYml -PathType Leaf) {",
+        "    Remove-Item -LiteralPath $updateYml -Force -ErrorAction SilentlyContinue",
+        "}",
+        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+        "New-PersistDirectory \"$env:APPDATA\\Recordly\" \"$persist_dir\\AppData\" -Migrate"
+    ],
     "shortcuts": [
         [
             "Recordly.exe",
@@ -25,14 +33,27 @@
     ],
     "uninstaller": {
         "script": [
-            "$bucket = $install.bucket",
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "Remove-Junction \"$env:APPDATA\\Recordly\""
+            "if ($cmd -eq 'uninstall') {",
+            "    $bucket = $install.bucket",
+            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
+            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "        Remove-Junction \"$env:APPDATA\\Recordly\"",
+            "    }",
+            "}"
         ]
     },
     "post_uninstall": [
         "if ($cmd -eq 'uninstall') {",
-        "    Remove-Item \"$env:LocalAppData\\recordly-updater\" -Force -Recurse -ErrorAction SilentlyContinue | Out-Null",
+        "    $appRoot = \"*$([WildcardPattern]::Escape((Split-Path $dir)))\\*\"",
+        "    $key = 'HKCU:\\Software\\Classes\\recordly'",
+        "    $command = (Get-ItemProperty -LiteralPath \"$key\\shell\\open\\command\" -ErrorAction Ignore).'(default)'",
+        "    if ($command -is [string] -and $command -like $appRoot) {",
+        "        Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Ignore",
+        "    }",
+        "    $updaterDir = Join-Path $env:LOCALAPPDATA 'recordly-updater'",
+        "    if (Test-Path -LiteralPath $updaterDir) {",
+        "        Remove-Item -LiteralPath $updaterDir -Force -Recurse -ErrorAction SilentlyContinue",
+        "    }",
         "}"
     ],
     "checkver": {
@@ -41,7 +62,7 @@
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/webadderallorg/Recordly/releases/download/v$version/Recordly-windows-x64.exe#/dl.7z"
+                "url": "https://github.com/webadderallorg/Recordly/releases/download/v$version/Recordly-windows-x64.zip"
             }
         },
         "hash": {

@@ -3,14 +3,16 @@
     "description": "Ultra-lightweight countdown and Pomodoro timer with a clean transparent interface",
     "homepage": "https://github.com/vladelaina/Catime",
     "license": "Apache-2.0",
+    "notes": [
+        "Settings, fonts, and logs are persisted under '$persist_dir\\LocalAppData' (linked from '%LOCALAPPDATA%\\Catime') and removed by 'scoop uninstall -p catime'.",
+        "Close Catime from the system tray before running 'scoop update catime' or 'scoop uninstall catime'."
+    ],
     "url": "https://github.com/vladelaina/Catime/releases/download/v1.6.2/catime_1.6.2.exe#/catime.exe",
     "hash": "cca92a49dd078c8caecf6cafb5a56fb6e63cae8f7069c45fa9c1baa2b6ae8fa4",
-    "installer": {
-        "script": [
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "New-PersistDirectory \"$env:LOCALAPPDATA\\Catime\" \"$persist_dir\\LocalAppData\" -Migrate"
-        ]
-    },
+    "pre_install": [
+        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+        "New-PersistDirectory \"$env:LOCALAPPDATA\\Catime\" \"$persist_dir\\LocalAppData\" -Migrate"
+    ],
     "shortcuts": [
         [
             "catime.exe",
@@ -19,13 +21,41 @@
     ],
     "uninstaller": {
         "script": [
-            "$bucket = $install.bucket",
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "Remove-Junction \"$env:LOCALAPPDATA\\Catime\""
+            "if ($cmd -eq 'uninstall') {",
+            "    $bucket = $install.bucket",
+            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
+            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "        Remove-Junction \"$env:LOCALAPPDATA\\Catime\"",
+            "    }",
+            "}"
         ]
     },
+    "post_uninstall": [
+        "if ($cmd -eq 'uninstall') {",
+        "    $appRoot = \"*$([WildcardPattern]::Escape((Split-Path $dir)))\\*\"",
+        "    $startupDir = [System.Environment]::GetFolderPath('Startup')",
+        "    $startupLnk = Join-Path $startupDir 'Catime.lnk'",
+        "    if (Test-Path -LiteralPath $startupLnk -PathType Leaf) {",
+        "        $targetPath = $null",
+        "        try {",
+        "            $shell = New-Object -ComObject WScript.Shell",
+        "            $targetPath = $shell.CreateShortcut($startupLnk).TargetPath",
+        "        } catch {",
+        "            Write-Verbose $_.Exception.Message",
+        "        }",
+        "        if ($targetPath -and $targetPath -like $appRoot) {",
+        "            Remove-Item -LiteralPath $startupLnk -Force -ErrorAction Ignore",
+        "            Remove-ItemProperty -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder' -Name 'Catime.lnk' -Force -ErrorAction Ignore",
+        "        }",
+        "    }",
+        "}"
+    ],
     "checkver": "github",
     "autoupdate": {
-        "url": "https://github.com/vladelaina/Catime/releases/download/v$version/catime_$version.exe#/catime.exe"
+        "url": "https://github.com/vladelaina/Catime/releases/download/v$version/catime_$version.exe#/catime.exe",
+        "hash": {
+            "url": "https://api.github.com/repos/vladelaina/Catime/releases/tags/v$version",
+            "jsonpath": "$.assets[?(@.name=='$basename')].digest"
+        }
     }
 }

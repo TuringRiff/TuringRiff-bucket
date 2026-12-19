@@ -4,9 +4,9 @@
     "homepage": "https://github.com/xishang0128/sparkle",
     "license": "GPL-3.0-only",
     "notes": [
-        "Portable mode is enabled via the bundled PORTABLE marker; config and profiles are stored under '$persist_dir\\data' (Scoop persist).",
-        "Default shortcut launches with 'noadmin' (skips UAC elevation).",
-        "Use 'Sparkle (Admin)' when elevated core permissions / Tun are required."
+        "Portable mode is enabled via the PORTABLE marker: configs and profiles are stored in '$persist_dir\\data' (Scoop persist), while Electron userData and elevation task helpers ('%APPDATA%\\sparkle') are linked to '$persist_dir\\Roaming' and removed by 'scoop uninstall -p sparkle'.",
+        "The default shortcut passes 'noadmin' to skip UAC elevation; launch 'Sparkle (Admin)' when elevated core permissions or Tun mode are needed.",
+        "If you enabled Service Mode in Sparkle, uninstall the service inside Settings before running 'scoop uninstall sparkle'; close Sparkle before updating or uninstalling."
     ],
     "architecture": {
         "64bit": {
@@ -18,7 +18,14 @@
             "hash": "f63ff5e3c830b433e719cd378208f0a7dbca346e7a6a18ff95bf57e3dfc32567"
         }
     },
-    "pre_install": "if (!(Test-Path \"$dir\\PORTABLE\")) { New-Item -ItemType File -Path \"$dir\\PORTABLE\" -Force | Out-Null }",
+    "pre_install": [
+        "$portableMarker = Join-Path $dir 'PORTABLE'",
+        "if (-not (Test-Path -LiteralPath $portableMarker -PathType Leaf)) {",
+        "    New-Item -ItemType File -Path $portableMarker -Force | Out-Null",
+        "}",
+        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+        "New-PersistDirectory \"$env:APPDATA\\sparkle\" \"$persist_dir\\Roaming\" -Migrate"
+    ],
     "shortcuts": [
         [
             "Sparkle.exe",
@@ -31,6 +38,39 @@
         ]
     ],
     "persist": "data",
+    "uninstaller": {
+        "script": [
+            "if ($cmd -eq 'uninstall') {",
+            "    $bucket = $install.bucket",
+            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
+            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "        Remove-Junction \"$env:APPDATA\\sparkle\"",
+            "    }",
+            "}"
+        ]
+    },
+    "post_uninstall": [
+        "if ($cmd -eq 'uninstall') {",
+        "    $appRoot = \"*$([WildcardPattern]::Escape((Split-Path $dir)))\\*\"",
+        "    foreach ($scheme in 'clash', 'mihomo', 'sparkle') {",
+        "        $key = \"HKCU:\\Software\\Classes\\$scheme\"",
+        "        $command = (Get-ItemProperty -LiteralPath \"$key\\shell\\open\\command\" -ErrorAction Ignore).'(default)'",
+        "        if ($command -is [string] -and $command -like $appRoot) {",
+        "            Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Ignore",
+        "        }",
+        "    }",
+        "    foreach ($taskName in 'sparkle', 'sparkle-run') {",
+        "        $taskXml = & schtasks.exe /Query /TN $taskName /XML 2>$null",
+        "        if ($LASTEXITCODE -eq 0 -and ($taskXml -join \"`n\") -like $appRoot) {",
+        "            if (is_admin) {",
+        "                & schtasks.exe /Delete /TN $taskName /F *>$null",
+        "            } else {",
+        "                Invoke-ExternalCommand 'schtasks.exe' -ArgumentList @('/Delete', '/TN', $taskName, '/F') -RunAs -Quiet -ContinueExitCodes @{ 1 = \"Scheduled task $taskName no longer exists.\" } | Out-Null",
+        "            }",
+        "        }",
+        "    }",
+        "}"
+    ],
     "checkver": "github",
     "autoupdate": {
         "architecture": {
@@ -40,6 +80,10 @@
             "arm64": {
                 "url": "https://github.com/xishang0128/sparkle/releases/download/$version/sparkle-windows-$version-arm64-portable.7z"
             }
+        },
+        "hash": {
+            "url": "https://api.github.com/repos/xishang0128/sparkle/releases/tags/$version",
+            "jsonpath": "$.assets[?(@.name=='$basename')].digest"
         }
     }
 }
