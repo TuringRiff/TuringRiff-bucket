@@ -1,11 +1,12 @@
 {
+    "##": "ImageGlass v10 saves igconfig.json atomically via <path>.<pid>.tmp + rename (BHelper.WriteAllTextSharedAsync), which severs Scoop's file hard link on first save; pre_uninstall syncs live igconfig.json back to $persist_dir before upgrades, and post_install merges updated built-in _lang and _themes from *.original and removes the temporary *.original directories.",
     "version": "10.1.0.1221",
     "description": "Lightweight and versatile image viewer",
     "homepage": "https://imageglass.org",
-    "license": "GPL-3.0-only",
+    "license": "GPL-3.0-or-later",
     "notes": [
         "To associate image formats with ImageGlass, use Settings > File type associations.",
-        "Settings, plugins, language packs, and themes are preserved across updates."
+        "Settings (igconfig.json), plugins, language packs, and themes are preserved across updates; close ImageGlass before running 'scoop update imageglass' or 'scoop uninstall imageglass'."
     ],
     "architecture": {
         "64bit": {
@@ -35,9 +36,15 @@
         "}"
     ],
     "post_install": [
-        "'_lang', '_themes' | ForEach-Object {",
-        "    if (Test-Path \"$dir\\$_.original\" -PathType Container) {",
-        "        Copy-Item \"$dir\\$_.original\\*\" \"$persist_dir\\$_\" -Recurse -Force",
+        "foreach ($name in '_lang', '_themes') {",
+        "    $orig = Join-Path $dir \"$name.original\"",
+        "    $dest = Join-Path $persist_dir $name",
+        "    if (Test-Path -LiteralPath $orig -PathType Container) {",
+        "        if (-not (Test-Path -LiteralPath $dest -PathType Container)) {",
+        "            New-Item -Path $dest -ItemType Directory -Force | Out-Null",
+        "        }",
+        "        Get-ChildItem -LiteralPath $orig -Force | Copy-Item -Destination $dest -Recurse -Force",
+        "        Remove-Item -LiteralPath $orig -Recurse -Force",
         "    }",
         "}"
     ],
@@ -60,6 +67,29 @@
         "_lang",
         "_themes"
     ],
+    "pre_uninstall": [
+        "if (-not $purge) {",
+        "    $source = Join-Path $dir 'igconfig.json'",
+        "    if (Test-Path -LiteralPath $source -PathType Leaf) {",
+        "        if (-not (Test-Path -LiteralPath $persist_dir -PathType Container)) {",
+        "            New-Item -ItemType Directory -Path $persist_dir -Force | Out-Null",
+        "        }",
+        "        $srcItem = Get-Item -LiteralPath $source -Force",
+        "        $dest = Join-Path $persist_dir 'igconfig.json'",
+        "        if (-not ($srcItem.LinkType -eq 'HardLink' -and (Test-Path -LiteralPath $dest -PathType Leaf))) {",
+        "            $tmp = \"$dest.tmp\"",
+        "            try {",
+        "                [System.IO.File]::Copy($source, $tmp, $true)",
+        "                Move-Item -LiteralPath $tmp -Destination $dest -Force",
+        "            } finally {",
+        "                if (Test-Path -LiteralPath $tmp -PathType Leaf) {",
+        "                    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue",
+        "                }",
+        "            }",
+        "        }",
+        "    }",
+        "}"
+    ],
     "checkver": {
         "github": "https://github.com/d2phap/ImageGlass"
     },
@@ -73,6 +103,10 @@
                 "url": "https://github.com/d2phap/ImageGlass/releases/download/$version/ImageGlass_$version_win-arm64.zip",
                 "extract_dir": "ImageGlass_$version_win-arm64"
             }
+        },
+        "hash": {
+            "url": "https://api.github.com/repos/d2phap/ImageGlass/releases/tags/$version",
+            "jsonpath": "$.assets[?(@.name=='$basename')].digest"
         }
     }
 }

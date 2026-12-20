@@ -6,6 +6,7 @@
     "license": "GPL-3.0-only OR BSD-2-Clause",
     "notes": [
         "Full package includes fonts and offline dictionary for double-click word lookup.",
+        "Settings and document history ('SumatraPDF-settings.txt') and cache ('sumatrapdfcache') are persisted across updates; close SumatraPDF before updating or uninstalling.",
         "This is a community fork of SumatraPDF (GPLv3), not an official release from sumatrapdfreader.org."
     ],
     "architecture": {
@@ -16,12 +17,29 @@
     },
     "pre_install": [
         "$file = 'SumatraPDF-settings.txt'",
-        "if (!(Test-Path \"$persist_dir\\$file\")) {",
-        "    Write-Host 'File' $file 'does not exist. Creating.' -f Yellow",
-        "    Set-Content \"$dir\\$file\" 'CheckForUpdates = false' -Encoding Ascii",
+        "$persisted = Join-Path $persist_dir $file",
+        "$target = Join-Path $dir $file",
+        "if ((Test-Path -LiteralPath $persisted -PathType Container) -and -not (Get-ChildItem -LiteralPath $persisted -Force | Select-Object -First 1)) {",
+        "    Remove-Item -LiteralPath $persisted -Force",
         "}",
-        "Get-ChildItem \"$dir\\SumatraPDF-*.exe\" | Rename-Item -NewName 'SumatraPDF.exe'"
+        "if (-not (Test-Path -LiteralPath $persisted -PathType Container)) {",
+        "    if ((Test-Path -LiteralPath $persisted -PathType Leaf) -and (Get-Item -LiteralPath $persisted).Length -eq 0) {",
+        "        Remove-Item -LiteralPath $persisted -Force",
+        "    }",
+        "    if (-not (Test-Path -LiteralPath $persisted -PathType Leaf) -and (-not (Test-Path -LiteralPath $target -PathType Leaf) -or (Get-Item -LiteralPath $target).Length -eq 0)) {",
+        "        [System.IO.File]::WriteAllText($target, \"CheckForUpdates = false`r`n\", [System.Text.UTF8Encoding]::new($false))",
+        "    }",
+        "}",
+        "$targetExe = Join-Path $dir 'SumatraPDF.exe'",
+        "if (-not (Test-Path -LiteralPath $targetExe -PathType Leaf)) {",
+        "    $candidates = @(Get-ChildItem -LiteralPath $dir -Filter 'SumatraPDF*.exe' -File)",
+        "    if ($candidates.Count -ne 1) {",
+        "        throw \"Expected exactly 1 'SumatraPDF*.exe' in '$dir', found $($candidates.Count).\"",
+        "    }",
+        "    Rename-Item -LiteralPath $candidates[0].FullName -NewName 'SumatraPDF.exe'",
+        "}"
     ],
+    "bin": "SumatraPDF.exe",
     "shortcuts": [
         [
             "SumatraPDF.exe",
