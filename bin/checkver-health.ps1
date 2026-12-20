@@ -160,7 +160,7 @@ function Resolve-ScoopSubstitution {
         $result = [regex]::Replace(
             $result,
             $pattern,
-            [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $replacement },
+            [System.Text.RegularExpressions.MatchEvaluator]{ $replacement },
             [System.Text.RegularExpressions.RegexOptions]::None
         )
     }

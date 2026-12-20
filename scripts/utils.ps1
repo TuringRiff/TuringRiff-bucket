@@ -332,13 +332,27 @@ function New-PersistDirectory {
 function Remove-Junction {
     param (
         [Parameter(Mandatory = $true, Position = 0)]
-        [string] $dataPath
+        [string] $dataPath,
+
+        [Parameter(Position = 1)]
+        [string] $ExpectedTarget = ''
     )
 
     # Use Get-Item -Force so broken junctions are also cleaned up.
     $dataPathItem = Get-Item -LiteralPath $dataPath -Force -ErrorAction SilentlyContinue
     if ($null -ne $dataPathItem) {
         if ($dataPathItem.PSIsContainer -and (Test-ReparseLink -Item $dataPathItem)) {
+            if (-not [string]::IsNullOrWhiteSpace($ExpectedTarget)) {
+                $expectedNormalized = Resolve-NormalizedPath -Path $ExpectedTarget
+                $currentTarget = @($dataPathItem.Target | Select-Object -First 1)
+                if ($currentTarget.Count -gt 0 -and $currentTarget[0]) {
+                    $actualNormalized = Resolve-NormalizedPath -Path $currentTarget[0]
+                    if ($actualNormalized -ine $expectedNormalized) {
+                        Write-Warning "Skipping removal of junction '$dataPath': target '$actualNormalized' does not match expected '$expectedNormalized'."
+                        return
+                    }
+                }
+            }
             try {
                 Remove-ReparseLinkItem -Item $dataPathItem
             } catch {
@@ -364,9 +378,17 @@ function Remove-EmptyDirectory {
         return
     }
 
-    if (-not (Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+    $hasChild = $false
+    try {
+        $hasChild = [bool](Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction Stop | Select-Object -First 1)
+    } catch {
+        Write-Warning "Skipping removal of directory '$Path': could not enumerate contents ($($_.Exception.Message))."
+        return
+    }
+
+    if (-not $hasChild) {
         try {
-            Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+            Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
         } catch {
             Write-Warning "Failed to remove empty directory '$Path': $($_.Exception.Message)"
         }

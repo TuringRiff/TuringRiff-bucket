@@ -173,6 +173,20 @@ Describe 'scripts/utils.ps1' {
             $inner = Join-Path $outer 'nested'
             { New-PersistDirectory $outer $inner -Migrate } | Should -Throw '*must not overlap*'
         }
+
+        It 'skips removing a junction when -ExpectedTarget does not match its actual target' {
+            $ownedTarget = Join-Path $script:TestRoot 'persist\OwnedTarget'
+            $otherTarget = Join-Path $script:TestRoot 'persist\OtherTarget'
+            $dataDir = Join-Path $script:TestRoot 'AppData\GuardedLink'
+            New-Item -Path $ownedTarget, $otherTarget, (Split-Path $dataDir -Parent) -ItemType Directory -Force | Out-Null
+            New-Item -ItemType Junction -Path $dataDir -Target $otherTarget | Out-Null
+
+            Remove-Junction -dataPath $dataDir -ExpectedTarget $ownedTarget -WarningAction SilentlyContinue
+            (Get-Item -LiteralPath $dataDir -Force).LinkType | Should -Be 'Junction'
+
+            Remove-Junction -dataPath $dataDir -ExpectedTarget $otherTarget
+            Get-Item -LiteralPath $dataDir -Force -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        }
     }
 
     Context 'Remove-EmptyDirectory' {
@@ -690,8 +704,8 @@ Describe 'bin/lint.ps1' {
     }
 }
 
-Describe 'bin/auto-pr.ps1' {
-    It 'binds positional argument 0 to -App while keeping -Upstream defaulted to this repository' {
+Describe 'bin/*.ps1 Scoop wrappers' {
+    It 'binds positional argument 0 on auto-pr.ps1 to -App while keeping -Upstream defaulted to this repository' {
         $fakeRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("scoop_autopr_test_" + [guid]::NewGuid().ToString('N'))
         $fakeHome = Join-Path $fakeRoot 'apps\scoop\current'
         New-Item -Path (Join-Path $fakeHome 'bin') -ItemType Directory -Force | Out-Null
@@ -714,6 +728,31 @@ Describe 'bin/auto-pr.ps1' {
             $captured.App | Should -Be 'litemonitor'
             $captured.Upstream | Should -Be 'TuringRiff/TuringRiff-bucket:master'
             $captured.Push | Should -BeTrue
+        } finally {
+            $env:SCOOP_HOME = $savedHome
+            $env:SCOOP = $savedScoop
+            Remove-Item -LiteralPath $fakeRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'propagates non-zero exit codes from underlying Scoop scripts under -File invocation' {
+        $fakeRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("scoop_exit_test_" + [guid]::NewGuid().ToString('N'))
+        $fakeHome = Join-Path $fakeRoot 'apps\scoop\current'
+        New-Item -Path (Join-Path $fakeHome 'bin') -ItemType Directory -Force | Out-Null
+        foreach ($w in @('auto-pr.ps1', 'checkver.ps1', 'checkurls.ps1', 'checkhashes.ps1', 'formatjson.ps1', 'missing-checkver.ps1')) {
+            Write-Utf8NoBom -Path (Join-Path $fakeHome "bin\$w") -Content 'exit 7'
+        }
+
+        $savedHome = $env:SCOOP_HOME
+        $savedScoop = $env:SCOOP
+        try {
+            $env:SCOOP_HOME = $fakeHome
+            $env:SCOOP = $fakeRoot
+            foreach ($w in @('auto-pr.ps1', 'checkver.ps1', 'checkurls.ps1', 'checkhashes.ps1', 'formatjson.ps1', 'missing-checkver.ps1')) {
+                $global:LASTEXITCODE = 0
+                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:RepoRoot "bin\$w")
+                $LASTEXITCODE | Should -Be 7
+            }
         } finally {
             $env:SCOOP_HOME = $savedHome
             $env:SCOOP = $savedScoop

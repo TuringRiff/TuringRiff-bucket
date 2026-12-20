@@ -2,6 +2,7 @@
 # Usage: .\bin\auto-pr.ps1 [-Push | -Request] [-Upstream <user>/<repo>:<branch>] [app]
 #Requires -Version 5.1
 
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Wrapper parameters mirror Scoop auto-pr.ps1 and are forwarded dynamically via $PSBoundParameters.')]
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Position = 0)]
@@ -11,7 +12,7 @@ param(
     [String] $OriginBranch = 'master',
     [String] $CommitMessageFormat = '<app>: Update to version <version>',
 
-    [String] $Dir = (Join-Path $PSScriptRoot '..\bucket'),
+    [String] $Dir,
 
     [Switch] $Push,
     [Switch] $Request,
@@ -20,6 +21,10 @@ param(
     [Switch] $SkipUpdated,
     [Switch] $ThrowError
 )
+
+if (-not $Dir) {
+    $Dir = Join-Path $PSScriptRoot '..\bucket'
+}
 
 $global:LASTEXITCODE = 0
 . "$PSScriptRoot\_forward-dir.ps1"
