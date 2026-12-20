@@ -221,18 +221,29 @@ function Expand-AutoupdateTemplate {
 
 function New-HealthHttpClient {
     param(
-        [int] $TimeoutSeconds = 10,
+        [int] $TimeoutSeconds = 20,
 
-        [bool] $AllowAutoRedirect = $true
+        [bool] $AllowAutoRedirect = $true,
+
+        [int] $MaxConnectionsPerServer = 16
     )
 
     if ($PSVersionTable.PSEdition -eq 'Desktop') {
         Add-Type -AssemblyName System.Net.Http
+        # .NET Framework 4.x defaults DefaultConnectionLimit to 2 per host, which queues
+        # 8 concurrent github.com / api.github.com requests behind 2 sockets and causes
+        # spurious HttpClient timeouts or stream-read cancellations in PS 5.1.
+        if ([System.Net.ServicePointManager]::DefaultConnectionLimit -lt $MaxConnectionsPerServer) {
+            [System.Net.ServicePointManager]::DefaultConnectionLimit = $MaxConnectionsPerServer
+        }
     }
 
     $handler = [System.Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $AllowAutoRedirect
     $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+    if ($handler.PSObject.Properties.Name -contains 'MaxConnectionsPerServer') {
+        $handler.MaxConnectionsPerServer = $MaxConnectionsPerServer
+    }
     $client = [System.Net.Http.HttpClient]::new($handler)
     $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSeconds)
     $client.DefaultRequestHeaders.UserAgent.ParseAdd('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')
@@ -251,7 +262,7 @@ function Test-UrlsConcurrent {
 
         [int] $MaxConcurrency = 8,
 
-        [int] $TimeoutSeconds = 10,
+        [int] $TimeoutSeconds = 20,
 
         [System.Net.Http.HttpClient] $Client
     )
@@ -861,7 +872,7 @@ function Get-TextUrlBatch {
 
         [int] $MaxConcurrency = 8,
 
-        [int] $TimeoutSeconds = 10,
+        [int] $TimeoutSeconds = 20,
 
         [int] $MaxBytes = 5242880,
 
@@ -989,7 +1000,17 @@ function Get-TextUrlBatch {
                                 $text = Read-BoundedHttpText -Content $response.Content -MaxBytes $MaxBytes
                                 $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $true; Status = $status; Content = $text; Detail = '' }
                             } catch {
-                                $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $false; Status = 'Error'; Content = ''; Detail = $_.Exception.Message }
+                                if ($item.Attempt -eq 0) {
+                                    $needsBackoff = $true
+                                    $nextWave.Add([pscustomobject]@{
+                                            OriginalUrl = $item.OriginalUrl
+                                            CurrentUri  = $item.CurrentUri
+                                            Attempt     = 1
+                                            Redirects   = $item.Redirects
+                                        })
+                                } else {
+                                    $results[$item.OriginalUrl] = [pscustomobject]@{ Ok = $false; Status = 'Error'; Content = ''; Detail = $_.Exception.Message }
+                                }
                             }
                         } elseif (($status -eq 429 -or $status -ge 500) -and $item.Attempt -eq 0) {
                             $needsBackoff = $true
@@ -1082,7 +1103,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $hashChecked = 0
     $hashSkipped = 0
 
-    $httpClient = New-HealthHttpClient -TimeoutSeconds 10
+    $httpClient = New-HealthHttpClient -TimeoutSeconds 20
     try {
         # 1. Concurrent URL-level validation: current download URLs & autoupdate templates.
         #    Always record every per-manifest job for accurate counts and per-app failure
@@ -1144,7 +1165,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             $urlChecked = $currentJobs.Count
             $autoupdateChecked = $autoupdateJobs.Count
             Write-Host "Probing $($urlsToProbe.Count) unique URL(s) across $urlChecked current and $autoupdateChecked autoupdate target(s) (concurrency: $MaxConcurrency)..." -ForegroundColor Cyan
-            $probeResults = Test-UrlsConcurrent -Urls $urlsToProbe.ToArray() -MaxConcurrency $MaxConcurrency -Client $httpClient
+            $probeResults = Test-UrlsConcurrent -Urls $urlsToProbe.ToArray() -MaxConcurrency $MaxConcurrency -TimeoutSeconds 20 -Client $httpClient
 
             foreach ($job in $currentJobs) {
                 $r = $probeResults[$job.Clean]
@@ -1205,7 +1226,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             $hashChecked = $hashJobs.Count
             if ($hashChecked -gt 0) {
                 Write-Host "Pre-checking $hashChecked autoupdate.hash rule(s) across $(($hashSourceUrls | Select-Object -Unique).Count) source URL(s)..." -ForegroundColor Cyan
-                $fetchedSources = Get-TextUrlBatch -Urls $hashSourceUrls.ToArray() -MaxConcurrency $MaxConcurrency -GitHubToken $ghToken
+                $fetchedSources = Get-TextUrlBatch -Urls $hashSourceUrls.ToArray() -MaxConcurrency $MaxConcurrency -TimeoutSeconds 20 -GitHubToken $ghToken
 
                 foreach ($job in $hashJobs) {
                     $resp = $fetchedSources[$job.HashUrl]

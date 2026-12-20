@@ -22,7 +22,7 @@
     "post_install": "Remove-Item -LiteralPath \"$dir\\`$PLUGINSDIR\" -Force -Recurse -ErrorAction SilentlyContinue",
     "shortcuts": [
         [
-            "antigravity_tools.exe",
+            "antigravity-tools.exe",
             "Antigravity Manager"
         ]
     ],
