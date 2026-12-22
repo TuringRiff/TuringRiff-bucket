@@ -1,3 +1,4 @@
+<!-- markdownlint-disable-file MD041 -->
 <!-- Provide a concise summary of your changes in the PR title (e.g. "app@1.2.3: Add manifest" or "app: Update to version 1.2.3"). -->
 
 Closes #XXXX

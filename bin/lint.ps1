@@ -419,7 +419,7 @@ function Test-ScoopManifest {
         if ($json.architecture -isnot [System.Management.Automation.PSCustomObject]) {
             $errors.Add("Field 'architecture' must be a JSON object.")
         } else {
-            $archKeys = @($json.architecture.PSObject.Properties.Name)
+            $archKeys = @($json.architecture.PSObject.Properties | ForEach-Object { $_.Name })
             if ($archKeys.Count -eq 0) {
                 $errors.Add("Field 'architecture' must define at least one of '64bit', '32bit', or 'arm64'.")
             } else {
