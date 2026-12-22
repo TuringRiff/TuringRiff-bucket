@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
-          import glob, json, subprocess, tempfile, yaml
+          import glob, json, re, subprocess, tempfile, yaml
 
           files = sorted(
               glob.glob('.github/**/*.yml', recursive=True)
@@ -67,32 +67,42 @@ jobs:
                       run_cmd = step.get('run')
                       shell_name = str(step.get('shell') or default_shell).strip().lower()
                       if isinstance(run_cmd, str) and (
-                          shell_name in ('pwsh', 'powershell') or '${{ matrix.shell }}' in shell_name
+                          shell_name in ('pwsh', 'powershell') or 'matrix.shell' in shell_name
                       ):
-                          # Replace GitHub Actions `${{ ... }}` expressions with a valid PS string
-                          # literal token so expression interpolation does not cause false parse errors.
-                          import re
+                          # Replace GitHub Actions expression tokens with a valid PS
+                          # token so interpolation does not cause false parse errors.
                           sanitized = re.sub(r'\$\{\{.*?\}\}', 'GHA_EXPR', run_cmd, flags=re.DOTALL)
                           ps_blocks.append({'location': f"{scope} -> {step_name}", 'code': sanitized})
 
           if ps_blocks:
-              with tempfile.NamedTemporaryFile('w', suffix='.json', encoding='utf-8') as pf:
+              ps_checker = """
+          param([Parameter(Mandatory)][string]$BlocksPath)
+          $blocks = Get-Content -LiteralPath $BlocksPath -Raw -Encoding utf8 | ConvertFrom-Json
+          $failed = $false
+          foreach ($b in @($blocks)) {
+            $errs = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput([string]$b.code, [ref]$null, [ref]$errs)
+            if ($errs.Count -gt 0) {
+              $failed = $true
+              foreach ($e in $errs) {
+                Write-Host "PowerShell syntax error in [$($b.location)]: $($e.Message)" -ForegroundColor Red
+              }
+            }
+          }
+          if ($failed) { exit 1 }
+          """
+              with (
+                  tempfile.NamedTemporaryFile('w', suffix='.json', encoding='utf-8') as pf,
+                  tempfile.NamedTemporaryFile('w', suffix='.ps1', encoding='utf-8') as sf,
+              ):
                   json.dump(ps_blocks, pf)
                   pf.flush()
-                  pwsh_cmd = (
-                      "$blocks = Get-Content -LiteralPath $args[0] -Raw -Encoding utf8 | ConvertFrom-Json; "
-                      "$failed = $false; "
-                      "foreach ($b in $blocks) { "
-                      "  $errs = $null; "
-                      "  $null = [System.Management.Automation.Language.Parser]::ParseInput($b.code, [ref]$null, [ref]$errs); "
-                      "  if ($errs.Count -gt 0) { "
-                      "    $failed = $true; "
-                      "    foreach ($e in $errs) { Write-Host \"PowerShell syntax error in [$($b.location)]: $($e.Message)\" -ForegroundColor Red } "
-                      "  } "
-                      "} "
-                      "if ($failed) { exit 1 }"
+                  sf.write(ps_checker)
+                  sf.flush()
+                  subprocess.run(
+                      ['pwsh', '-NoProfile', '-File', sf.name, '-BlocksPath', pf.name],
+                      check=True,
                   )
-                  subprocess.run(['pwsh', '-NoProfile', '-Command', pwsh_cmd, pf.name], check=True)
 
           print(f'Validated {len(files)} YAML file(s), {js_count} github-script block(s), and {len(ps_blocks)} inline PowerShell block(s).')
           PY

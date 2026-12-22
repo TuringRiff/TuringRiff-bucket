@@ -93,6 +93,10 @@ runs:
         $env:SCOOP_HOME = $scoopHome
         $env:Path = "$shims;$env:Path"
 
+        # Scoop v0.6.0's Get-LocalBucket (called by `scoop --version`) throws if `buckets/` is missing,
+        # which happens whenever the cache excludes/cleans that directory.
+        New-Item -ItemType Directory -Path (Join-Path $scoopRoot 'buckets') -Force | Out-Null
+
         scoop config aria2-enabled false
         scoop --version
         "scoop_root=$scoopRoot" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
@@ -102,7 +106,19 @@ runs:
       if: steps.cache-restore.outputs.cache-hit != 'true' && steps.ensure.outputs.installed == 'false'
       shell: pwsh
       run: |
-        scoop update
+        # Avoid `scoop update`: its Sync-Bucket phase fails when buckets/main is absent
+        # (rm_bucket 'main' returns 1) or clones the ~76 MB main bucket only to delete it
+        # in the next step. Pull Scoop core directly to match upstream Sync-Scoop.
+        $gitDir = Join-Path $env:SCOOP_HOME '.git'
+        if (Test-Path -LiteralPath $gitDir) {
+          Write-Host 'Updating Scoop core...'
+          git -C $env:SCOOP_HOME pull --tags --force --quiet
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to update Scoop core (exit code $LASTEXITCODE)."
+          }
+        } else {
+          Write-Host 'Scoop core is not a git repository; skipping core update.'
+        }
         scoop --version
 
     - name: Clean transient Scoop cache directories before save
@@ -128,3 +144,11 @@ runs:
           !${{ steps.ensure.outputs.scoop_root }}/cache
           !${{ steps.ensure.outputs.scoop_root }}/buckets
         key: ${{ steps.cache-restore.outputs.cache-primary-key }}
+
+    - name: Ensure Scoop buckets directory
+      if: steps.cache-restore.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        # Recreate the empty directory after cleanup/save so later Scoop commands in the
+        # same job never hit lib/buckets.ps1:61 on a missing buckets/ path.
+        New-Item -ItemType Directory -Path (Join-Path $env:SCOOP 'buckets') -Force | Out-Null
