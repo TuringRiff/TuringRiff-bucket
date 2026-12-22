@@ -1,5 +1,5 @@
 {
-    "version": "2.9.13",
+    "version": "2.9.14",
     "description": "External launcher and manager for the OpenAI Codex / ChatGPT desktop app, with provider switching and UI enhancements via CDP (does not modify official app files).",
     "homepage": "https://github.com/BigPizzaV3/CodexPlusPlus",
     "license": "AGPL-3.0-only",
@@ -11,8 +11,8 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/BigPizzaV3/CodexPlusPlus/releases/download/v2.9.13/CodexPlusPlus-2.9.13-windows-x64.zip",
-            "hash": "8ea6a710a68e3eb1210d56d225ce16d5db86a2d1174bdf139aba8c27e6948cbc"
+            "url": "https://github.com/BigPizzaV3/CodexPlusPlus/releases/download/v2.9.14/CodexPlusPlus-2.9.14-windows-x64.zip",
+            "hash": "eaf24bc76fcf3701a19eea3882a51e557097643fa3618337814051fe5d05cb80"
         }
     },
     "shortcuts": [
