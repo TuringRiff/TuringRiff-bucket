@@ -1,5 +1,5 @@
 {
-    "version": "7.3.0",
+    "version": "7.6.0",
     "description": "Video player tailored for English learners",
     "homepage": "https://github.com/solidSpoon/DashPlayer",
     "license": "AGPL-3.0-only",
@@ -9,8 +9,8 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/solidSpoon/DashPlayer/releases/download/v7.3.0/DashPlayer-7.3.0.Setup.exe",
-            "hash": "a0cafd445c69c6af28373bae650d7311d9f6cf5f9bcafb3999ab0ffcf5a77c82"
+            "url": "https://github.com/solidSpoon/DashPlayer/releases/download/v7.6.0/DashPlayer-7.6.0.Setup.exe",
+            "hash": "1c0fd19e586609277862b215bc4bf56078209478ab7fb1edd994fea8585e2fdb"
         }
     },
     "installer": {
