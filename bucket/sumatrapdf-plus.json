@@ -1,14 +1,13 @@
 {
-    "##": "Upstream renamed the portable complete package (exe + fonts + offline dictionary + OCR + OpenCC + TTS runtime) from 'Sumatra.PDF.Plus.MainProgram+dictionary.zip' to 'SumatraPDF-Plus-portable.zip' in 3.7.186. Because upstream previously shipped 40+ EXE-only releases in a row and also publishes prereleases, checkver.script queries releases?per_page=100 with a token and reports the newest stable release containing the portable zip; it returns rather than throwing so a transient failure cannot abort a bucket-wide checkver run. autoupdate.hash queries releases/tags/$version by $basename because Scoop's built-in github mode only scans the top 30 releases and SHA256SUMS.txt is not always published (omitted in 3.7.197). The extracted EXE is kept as SumatraPDF.exe to preserve existing Windows file associations, while the CLI shim is aliased to sumatrapdf-plus to avoid colliding with extras/sumatrapdf.",
+    "##": "Every release since 3.7.153 (renamed from 'Sumatra.PDF.Plus.MainProgram+dictionary.zip' to 'SumatraPDF-Plus-portable.zip' in 3.7.186) ships the portable complete package, so checkver uses built-in 'github'. autoupdate.hash queries releases/tags/$version by $basename because Scoop's built-in github hash mode only scans the top 30 releases and SHA256SUMS.txt is not always published (omitted in 3.7.197).",
     "version": "3.7.198",
     "description": "Unofficial fork of SumatraPDF, a document reader (PDF, EPUB, MOBI, and more) with improvements for Chinese ebooks, OCR, TTS, offline lookup, themes, and smart PDF dark mode",
     "homepage": "https://github.com/dengxibo/sumatrapdf-plus",
     "license": "GPL-3.0-only",
     "notes": [
         "Portable complete package includes fonts, slim offline dictionary, OCR models, OpenCC data, and Win10 TTS runtime.",
-        "The CLI shim is named 'sumatrapdf-plus' to avoid colliding with extras/sumatrapdf; the executable stays 'SumatraPDF.exe' to preserve existing file associations.",
-        "Settings and document history ('SumatraPDF-settings.txt') and cache ('sumatrapdfcache') are persisted across updates; close SumatraPDF (and Explorer preview pane if enabled) before updating or uninstalling.",
-        "If you enabled Windows Explorer previews or thumbnails ('PdfPreview.dll'), re-register them in SumatraPDF after updating.",
+        "Settings and document history ('SumatraPDF-settings.txt') and cache ('sumatrapdfcache') are persisted across updates; close SumatraPDF-Plus (and Explorer preview pane if enabled) before updating or uninstalling.",
+        "If you enabled Windows Explorer previews or thumbnails ('PdfPreview.dll'), re-register them in SumatraPDF-Plus after updating.",
         "This is a community fork of SumatraPDF (GPL-3.0-only), not an official release from sumatrapdfreader.org."
     ],
     "architecture": {
@@ -31,25 +30,12 @@
         "    if (-not (Test-Path -LiteralPath $persisted -PathType Leaf) -and (-not (Test-Path -LiteralPath $target -PathType Leaf) -or (Get-Item -LiteralPath $target).Length -eq 0)) {",
         "        [System.IO.File]::WriteAllText($target, \"CheckForUpdates = false`r`n\", [System.Text.UTF8Encoding]::new($false))",
         "    }",
-        "}",
-        "$targetExe = Join-Path $dir 'SumatraPDF.exe'",
-        "if (-not (Test-Path -LiteralPath $targetExe -PathType Leaf)) {",
-        "    $candidates = @(Get-ChildItem -LiteralPath $dir -Filter 'SumatraPDF*.exe' -File)",
-        "    if ($candidates.Count -ne 1) {",
-        "        throw \"Expected exactly 1 'SumatraPDF*.exe' in '$dir', found $($candidates.Count).\"",
-        "    }",
-        "    Rename-Item -LiteralPath $candidates[0].FullName -NewName 'SumatraPDF.exe'",
         "}"
     ],
-    "bin": [
-        [
-            "SumatraPDF.exe",
-            "sumatrapdf-plus"
-        ]
-    ],
+    "bin": "SumatraPDF-Plus.exe",
     "shortcuts": [
         [
-            "SumatraPDF.exe",
+            "SumatraPDF-Plus.exe",
             "Sumatra PDF Plus"
         ]
     ],
@@ -57,18 +43,7 @@
         "SumatraPDF-settings.txt",
         "sumatrapdfcache"
     ],
-    "checkver": {
-        "script": [
-            "$headers = @{ 'User-Agent' = 'Scoop' }",
-            "$token = if (Get-Command Get-GitHubToken -ErrorAction SilentlyContinue) { Get-GitHubToken }",
-            "if ($token) { $headers['Authorization'] = \"Bearer $token\" }",
-            "$releases = try { Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/dengxibo/sumatrapdf-plus/releases?per_page=100' } catch { return }",
-            "$release = $releases | Where-Object { -not $_.draft -and -not $_.prerelease -and ($_.assets.name -contains 'SumatraPDF-Plus-portable.zip') } | Select-Object -First 1",
-            "if (-not $release) { return }",
-            "Write-Output $release.tag_name"
-        ],
-        "regex": "^([\\d.]+)$"
-    },
+    "checkver": "github",
     "autoupdate": {
         "architecture": {
             "64bit": {
