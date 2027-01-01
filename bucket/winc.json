@@ -1,0 +1,76 @@
+{
+    "##": "Exposes 'bin' via env_add_path (like VS Code and Winc's installers) instead of shimming 'bin\\winc.cmd': Scoop's shell shim wraps cmd.exe and breaks the POSIX 'bin/winc' launcher used by WSL (--wsl $WSL_DISTRO_NAME). autoupdate.hash.regex is anchored to the exact SHA256SUMS line ((?m)^$sha256[ \\t]+$basename\\r?$) so another asset's digest can never be matched.",
+    "version": "0.4.408",
+    "description": "A lighter, faster, more comfortable desktop editor",
+    "homepage": "https://winc.si",
+    "license": "GPL-3.0-or-later",
+    "notes": [
+        "The 'bin' directory is added to PATH so 'winc' uses 'bin\\winc.cmd' in cmd/PowerShell and the native POSIX launcher 'bin/winc' in WSL/Git Bash (restart open terminals after install).",
+        "Portable mode is enabled via the persisted 'data' folder under '$persist_dir\\data' (keeps settings, state, backups, crash logs, and cache out of your user profile; on first run it copies existing 'config.json' / 'state.json' from '%APPDATA%\\winc' and '%LOCALAPPDATA%\\winc' without modifying them). Removed by 'scoop uninstall -p winc'.",
+        "Winc detects Scoop automatically and prompts you to run 'scoop update winc' instead of self-updating; close Winc before running 'scoop update winc' or 'scoop uninstall winc'."
+    ],
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/DEEIX-AI/Winc/releases/download/v0.4.408/Winc-0.4.408-windows-x64-portable.zip",
+            "hash": "ac34e942930c2dbc7ea2ca7d755a431ea27e7677eb7809f02c1e02a23acbb45f"
+        },
+        "arm64": {
+            "url": "https://github.com/DEEIX-AI/Winc/releases/download/v0.4.408/Winc-0.4.408-windows-arm64-portable.zip",
+            "hash": "71f6deb8b1b798c9a18eb60735adcd6d0d371053b908c6ab2b5e094f928a40eb"
+        }
+    },
+    "env_add_path": "bin",
+    "shortcuts": [
+        [
+            "winc.exe",
+            "Winc"
+        ]
+    ],
+    "persist": "data",
+    "post_uninstall": [
+        "if ($cmd -eq 'uninstall') {",
+        "    $appRoot = \"*$([WildcardPattern]::Escape((Split-Path $dir)))\\*\"",
+        "    foreach ($class in '*', 'Directory', 'Directory\\Background') {",
+        "        $key = \"HKCU:\\Software\\Classes\\$class\\shell\\winc\"",
+        "        $command = (Get-ItemProperty -LiteralPath \"$key\\command\" -ErrorAction Ignore).'(default)'",
+        "        if ($command -is [string] -and $command -like $appRoot) {",
+        "            Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Ignore",
+        "        }",
+        "    }",
+        "    $sharedKey = 'HKCU:\\Software\\Classes\\winc.file'",
+        "    $sharedCmd = (Get-ItemProperty -LiteralPath \"$sharedKey\\shell\\open\\command\" -ErrorAction Ignore).'(default)'",
+        "    if ($sharedCmd -is [string] -and $sharedCmd -like $appRoot) {",
+        "        Remove-Item -LiteralPath $sharedKey -Recurse -Force -ErrorAction Ignore",
+        "        $regApps = 'HKCU:\\Software\\RegisteredApplications'",
+        "        $capKey = 'Software\\DEEIX\\winc\\Capabilities'",
+        "        if ((Get-ItemProperty -LiteralPath $regApps -Name 'Winc' -ErrorAction Ignore).Winc -ieq $capKey) {",
+        "            Remove-ItemProperty -LiteralPath $regApps -Name 'Winc' -Force -ErrorAction Ignore",
+        "        }",
+        "        Remove-Item -LiteralPath \"HKCU:\\$capKey\" -Recurse -Force -ErrorAction Ignore",
+        "        foreach ($parentKey in 'HKCU:\\Software\\DEEIX\\winc', 'HKCU:\\Software\\DEEIX') {",
+        "            $item = Get-Item -LiteralPath $parentKey -ErrorAction Ignore",
+        "            if ($null -ne $item -and $item.SubKeyCount -eq 0 -and $item.ValueCount -eq 0) {",
+        "                Remove-Item -LiteralPath $parentKey -Force -ErrorAction Ignore",
+        "            }",
+        "        }",
+        "    }",
+        "}"
+    ],
+    "checkver": {
+        "github": "https://github.com/DEEIX-AI/Winc"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/DEEIX-AI/Winc/releases/download/v$version/Winc-$version-windows-x64-portable.zip"
+            },
+            "arm64": {
+                "url": "https://github.com/DEEIX-AI/Winc/releases/download/v$version/Winc-$version-windows-arm64-portable.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS",
+            "regex": "(?m)^$sha256[ \\t]+$basename\\r?$"
+        }
+    }
+}
