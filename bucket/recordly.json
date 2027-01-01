@@ -8,7 +8,7 @@
     },
     "notes": [
         "Official Recordly 2.0+ binaries are free for personal, non-commercial use; commercial use requires a Recordly Cloud subscription or desktop licence (self-built source builds remain AGPL-3.0-only).",
-        "Settings and recordings metadata are persisted under '$persist_dir\\AppData' (linked from '%APPDATA%\\Recordly') and removed by 'scoop uninstall -p recordly'.",
+        "Settings and recordings metadata are stored under '%APPDATA%\\Recordly' and removed by 'scoop uninstall -p recordly'.",
         "Close Recordly before running 'scoop update recordly' or 'scoop uninstall recordly'."
     ],
     "architecture": {
@@ -21,9 +21,7 @@
         "$updateYml = Join-Path $dir 'resources\\app-update.yml'",
         "if (Test-Path -LiteralPath $updateYml -PathType Leaf) {",
         "    Remove-Item -LiteralPath $updateYml -Force -ErrorAction SilentlyContinue",
-        "}",
-        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-        "New-PersistDirectory \"$env:APPDATA\\Recordly\" \"$persist_dir\\AppData\" -Migrate"
+        "}"
     ],
     "shortcuts": [
         [
@@ -31,17 +29,6 @@
             "Recordly"
         ]
     ],
-    "uninstaller": {
-        "script": [
-            "if ($cmd -eq 'uninstall') {",
-            "    $bucket = $install.bucket",
-            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
-            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "        Remove-Junction \"$env:APPDATA\\Recordly\"",
-            "    }",
-            "}"
-        ]
-    },
     "post_uninstall": [
         "if ($cmd -eq 'uninstall') {",
         "    $appRoot = \"*$([WildcardPattern]::Escape((Split-Path $dir)))\\*\"",
@@ -53,6 +40,14 @@
         "    $updaterDir = Join-Path $env:LOCALAPPDATA 'recordly-updater'",
         "    if (Test-Path -LiteralPath $updaterDir) {",
         "        Remove-Item -LiteralPath $updaterDir -Force -Recurse -ErrorAction SilentlyContinue",
+        "    }",
+        "}",
+        "if ($purge) {",
+        "    $dataDir = \"$env:APPDATA\\Recordly\"",
+        "    $item = Get-Item -LiteralPath $dataDir -Force -ErrorAction SilentlyContinue",
+        "    if ($null -ne $item) {",
+        "        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { $item.Delete() }",
+        "        else { Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue }",
         "    }",
         "}"
     ],

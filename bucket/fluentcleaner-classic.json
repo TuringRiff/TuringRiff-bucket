@@ -54,6 +54,11 @@
         "settings.json",
         "Winapp3.ini"
     ],
+    "post_uninstall": [
+        "if ($purge) {",
+        "    Remove-Item -LiteralPath \"$env:APPDATA\\FluentCleaner\" -Recurse -Force -ErrorAction SilentlyContinue",
+        "}"
+    ],
     "checkver": "github",
     "autoupdate": {
         "architecture": {

@@ -4,7 +4,7 @@
     "homepage": "https://github.com/solidSpoon/DashPlayer",
     "license": "AGPL-3.0-only",
     "notes": [
-        "DashPlayer 的配置、数据库与学习记录已通过 Junction 持久化至 '$persist_dir\\AppData'（链接自 '%APPDATA%\\DashPlayer'），更新或常规卸载会保留，使用 'scoop uninstall -p dashplayer' 时一并清除。",
+        "DashPlayer 的配置、数据库与学习记录保存在 '%APPDATA%\\DashPlayer'，使用 'scoop uninstall -p dashplayer' 时一并清除。",
         "执行 'scoop update dashplayer' 或 'scoop uninstall dashplayer' 前请先完全退出 DashPlayer。"
     ],
     "architecture": {
@@ -28,9 +28,7 @@
             "        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue",
             "    }",
             "}",
-            "Remove-Item -LiteralPath \"$dir\\squirrel.exe\" -Force -ErrorAction SilentlyContinue",
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "New-PersistDirectory \"$env:APPDATA\\DashPlayer\" \"$persist_dir\\AppData\" -Migrate"
+            "Remove-Item -LiteralPath \"$dir\\squirrel.exe\" -Force -ErrorAction SilentlyContinue"
         ]
     },
     "shortcuts": [
@@ -39,17 +37,16 @@
             "DashPlayer"
         ]
     ],
-    "uninstaller": {
-        "script": [
-            "if ($cmd -eq 'uninstall') {",
-            "    $bucket = $install.bucket",
-            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
-            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "        Remove-Junction \"$env:APPDATA\\DashPlayer\"",
-            "    }",
-            "}"
-        ]
-    },
+    "post_uninstall": [
+        "if ($purge) {",
+        "    $dataDir = \"$env:APPDATA\\DashPlayer\"",
+        "    $item = Get-Item -LiteralPath $dataDir -Force -ErrorAction SilentlyContinue",
+        "    if ($null -ne $item) {",
+        "        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { $item.Delete() }",
+        "        else { Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue }",
+        "    }",
+        "}"
+    ],
     "checkver": {
         "script": [
             "$headers = @{ 'User-Agent' = 'Scoop' }",

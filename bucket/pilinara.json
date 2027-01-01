@@ -24,10 +24,14 @@
     ],
     "uninstaller": {
         "script": [
-            "$bucket = $install.bucket",
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "Remove-Junction \"$env:APPDATA\\com.example\\PiliNara\"",
-            "Remove-EmptyDirectory \"$env:APPDATA\\com.example\""
+            "if ($cmd -eq 'uninstall') {",
+            "    $bucket = $install.bucket",
+            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
+            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "        Remove-Junction \"$env:APPDATA\\com.example\\PiliNara\" \"$persist_dir\\AppData\"",
+            "        Remove-EmptyDirectory \"$env:APPDATA\\com.example\"",
+            "    }",
+            "}"
         ]
     },
     "checkver": {

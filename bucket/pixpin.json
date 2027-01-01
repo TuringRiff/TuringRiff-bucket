@@ -34,6 +34,11 @@
         "Data",
         "History"
     ],
+    "post_uninstall": [
+        "if ($purge) {",
+        "    Remove-Item -LiteralPath \"$env:LOCALAPPDATA\\PixPin\" -Recurse -Force -ErrorAction SilentlyContinue",
+        "}"
+    ],
     "checkver": {
         "url": "https://upgrade.pixpin.cn/api/check/0/3.4.0.0/windows/x64/intl/zh-cn/.zip",
         "jsonpath": "$[0].version"

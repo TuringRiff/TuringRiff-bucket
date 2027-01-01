@@ -34,10 +34,14 @@
     ],
     "uninstaller": {
         "script": [
-            "$bucket = $install.bucket",
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "Remove-Junction \"$env:APPDATA\\com.bilingify.readest\"",
-            "Remove-Junction \"$env:LOCALAPPDATA\\com.bilingify.readest\""
+            "if ($cmd -eq 'uninstall') {",
+            "    $bucket = $install.bucket",
+            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
+            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "        Remove-Junction \"$env:APPDATA\\com.bilingify.readest\" \"$persist_dir\\Roaming\"",
+            "        Remove-Junction \"$env:LOCALAPPDATA\\com.bilingify.readest\" \"$persist_dir\\Local\"",
+            "    }",
+            "}"
         ]
     },
     "checkver": {

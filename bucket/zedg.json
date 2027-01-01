@@ -45,8 +45,8 @@
             "    $bucket = $install.bucket",
             "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
             "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "        Remove-Junction \"$env:APPDATA\\Zed\"",
-            "        Remove-Junction \"$env:LOCALAPPDATA\\Zed\"",
+            "        Remove-Junction \"$env:APPDATA\\Zed\" \"$persist_dir\\AppData\"",
+            "        Remove-Junction \"$env:LOCALAPPDATA\\Zed\" \"$persist_dir\\LocalAppData\"",
             "    }",
             "}"
         ]

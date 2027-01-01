@@ -4,32 +4,17 @@
     "homepage": "https://github.com/vladelaina/Catime",
     "license": "Apache-2.0",
     "notes": [
-        "Settings, fonts, and logs are persisted under '$persist_dir\\LocalAppData' (linked from '%LOCALAPPDATA%\\Catime') and removed by 'scoop uninstall -p catime'.",
+        "Settings, fonts, and logs are stored under '%LOCALAPPDATA%\\Catime' and removed by 'scoop uninstall -p catime'.",
         "Close Catime from the system tray before running 'scoop update catime' or 'scoop uninstall catime'."
     ],
     "url": "https://github.com/vladelaina/Catime/releases/download/v1.6.2/catime_1.6.2.exe#/catime.exe",
     "hash": "cca92a49dd078c8caecf6cafb5a56fb6e63cae8f7069c45fa9c1baa2b6ae8fa4",
-    "pre_install": [
-        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-        "New-PersistDirectory \"$env:LOCALAPPDATA\\Catime\" \"$persist_dir\\LocalAppData\" -Migrate"
-    ],
     "shortcuts": [
         [
             "catime.exe",
             "Catime"
         ]
     ],
-    "uninstaller": {
-        "script": [
-            "if ($cmd -eq 'uninstall') {",
-            "    $bucket = $install.bucket",
-            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
-            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "        Remove-Junction \"$env:LOCALAPPDATA\\Catime\"",
-            "    }",
-            "}"
-        ]
-    },
     "post_uninstall": [
         "if ($cmd -eq 'uninstall') {",
         "    $appRoot = \"*$([WildcardPattern]::Escape((Split-Path $dir)))\\*\"",
@@ -47,6 +32,14 @@
         "            Remove-Item -LiteralPath $startupLnk -Force -ErrorAction Ignore",
         "            Remove-ItemProperty -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder' -Name 'Catime.lnk' -Force -ErrorAction Ignore",
         "        }",
+        "    }",
+        "}",
+        "if ($purge) {",
+        "    $dataDir = \"$env:LOCALAPPDATA\\Catime\"",
+        "    $item = Get-Item -LiteralPath $dataDir -Force -ErrorAction SilentlyContinue",
+        "    if ($null -ne $item) {",
+        "        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { $item.Delete() }",
+        "        else { Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue }",
         "    }",
         "}"
     ],

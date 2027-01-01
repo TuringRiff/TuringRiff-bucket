@@ -35,21 +35,25 @@
     ],
     "uninstaller": {
         "script": [
-            "$bucket = $install.bucket",
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "Remove-Junction \"$env:APPDATA\\com.coolapk.desktop\"",
-            "Remove-Junction \"$env:LOCALAPPDATA\\com.coolapk.desktop\""
+            "if ($cmd -eq 'uninstall') {",
+            "    $bucket = $install.bucket",
+            "    if ($bucket -and (Test-Path -LiteralPath \"$bucketsdir\\$bucket\\scripts\\utils.ps1\" -PathType Leaf)) {",
+            "        . \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
+            "        Remove-Junction \"$env:APPDATA\\com.coolapk.desktop\" \"$persist_dir\\Roaming\"",
+            "        Remove-Junction \"$env:LOCALAPPDATA\\com.coolapk.desktop\" \"$persist_dir\\Local\"",
+            "    }",
+            "}"
         ]
     },
     "post_uninstall": [
         "if ($cmd -eq 'uninstall') {",
-        "    $appRoot = \"*$([WildcardPattern]::Escape((Split-Path $dir)))\\*\"",
+        "    $appPrefix = (Split-Path -Path $dir -Parent).TrimEnd('\\') + '\\'",
         "    $runPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'",
         "    $approvedPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run'",
         "    $runItem = Get-ItemProperty -LiteralPath $runPath -ErrorAction Ignore",
         "    if ($runItem) {",
         "        foreach ($prop in $runItem.PSObject.Properties) {",
-        "            if ($prop.Name -notin 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider' -and $prop.Value -is [string] -and $prop.Value -like $appRoot) {",
+        "            if ($prop.Name -notin 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider' -and $prop.Value -is [string] -and $prop.Value.Trim().TrimStart('\"').StartsWith($appPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {",
         "                Remove-ItemProperty -LiteralPath $runPath -Name $prop.Name -Force -ErrorAction Ignore",
         "                Remove-ItemProperty -LiteralPath $approvedPath -Name $prop.Name -Force -ErrorAction Ignore",
         "            }",

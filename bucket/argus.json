@@ -4,10 +4,10 @@
     "homepage": "https://argustask.com",
     "license": "AGPL-3.0-or-later",
     "notes": [
-        "Settings and history are persisted under '$persist_dir\\Roaming' and '$persist_dir\\Local' (linked from '%APPDATA%\\dev.argus.taskmanager' and '%LOCALAPPDATA%\\dev.argus.taskmanager') and removed by 'scoop uninstall -p argus'.",
+        "Settings and history are stored under '%APPDATA%\\dev.argus.taskmanager' and '%LOCALAPPDATA%\\dev.argus.taskmanager', and removed by 'scoop uninstall -p argus'. On fresh installs, 'settings.json' disables 'updateCheck' and 'updateNotify' by default.",
         "Exit Argus from the system tray before running 'scoop update argus' or 'scoop uninstall argus'.",
         "The 'argus' shim is exposed on PATH (including 'argus --mcp' when AI access is enabled in Settings).",
-        "If you need the optional privileged service or Task Manager replacement, the system installer (or 'winget install Ray-lea.Argus') is recommended unless Scoop installs to an admin-only directory. With a standard user-writable Scoop copy, update the privileged service manually in Settings -> Permissions after upgrading, and uninstall the service and restore Task Manager before 'scoop uninstall argus'."
+        "If you need the optional privileged service or Task Manager replacement, the system installer (or 'winget install Ray-lea.Argus') is recommended unless Scoop installs to an admin-only directory. With a standard user-writable Scoop copy, update the privileged service manually in Settings -> Permissions after upgrading, and run 'Clean up system components' (Settings -> Permissions or About) before 'scoop uninstall argus'."
     ],
     "architecture": {
         "64bit": {
@@ -20,9 +20,14 @@
         }
     },
     "pre_install": [
-        ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-        "New-PersistDirectory \"$env:APPDATA\\dev.argus.taskmanager\" \"$persist_dir\\Roaming\" -Migrate",
-        "New-PersistDirectory \"$env:LOCALAPPDATA\\dev.argus.taskmanager\" \"$persist_dir\\Local\" -Migrate"
+        "$settingsDir = \"$env:APPDATA\\dev.argus.taskmanager\"",
+        "$settings = Join-Path $settingsDir 'settings.json'",
+        "if (-not (Test-Path -LiteralPath $settings -PathType Leaf) -or (Get-Item -LiteralPath $settings).Length -eq 0) {",
+        "    if (-not (Test-Path -LiteralPath $settingsDir -PathType Container)) {",
+        "        New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null",
+        "    }",
+        "    [System.IO.File]::WriteAllText($settings, '{\"updateCheck\":false,\"updateNotify\":false}', [System.Text.UTF8Encoding]::new($false))",
+        "}"
     ],
     "bin": "argus.exe",
     "shortcuts": [
@@ -31,22 +36,23 @@
             "Argus"
         ]
     ],
-    "uninstaller": {
-        "script": [
-            "$bucket = $install.bucket",
-            ". \"$bucketsdir\\$bucket\\scripts\\utils.ps1\"",
-            "Remove-Junction \"$env:APPDATA\\dev.argus.taskmanager\"",
-            "Remove-Junction \"$env:LOCALAPPDATA\\dev.argus.taskmanager\""
-        ]
-    },
     "post_uninstall": [
         "if ($cmd -eq 'uninstall') {",
-        "    $appRoot = \"*$([WildcardPattern]::Escape((Split-Path $dir)))\\*\"",
+        "    $appPrefix = (Split-Path -Path $dir -Parent).TrimEnd('\\') + '\\'",
         "    $runPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'",
         "    $runCmd = (Get-ItemProperty -LiteralPath $runPath -Name 'Argus' -ErrorAction Ignore).'Argus'",
-        "    if ($runCmd -like $appRoot) {",
+        "    if ($runCmd -is [string] -and $runCmd.Trim().TrimStart('\"').StartsWith($appPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {",
         "        Remove-ItemProperty -LiteralPath $runPath -Name 'Argus' -Force -ErrorAction Ignore",
         "        Remove-ItemProperty -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run' -Name 'Argus' -Force -ErrorAction Ignore",
+        "    }",
+        "}",
+        "if ($purge) {",
+        "    foreach ($p in \"$env:APPDATA\\dev.argus.taskmanager\", \"$env:LOCALAPPDATA\\dev.argus.taskmanager\") {",
+        "        $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue",
+        "        if ($null -ne $item) {",
+        "            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { $item.Delete() }",
+        "            else { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }",
+        "        }",
         "    }",
         "}"
     ],
@@ -63,7 +69,8 @@
             }
         },
         "hash": {
-            "url": "$baseurl/SHA256SUMS.txt"
+            "url": "$baseurl/SHA256SUMS.txt",
+            "regex": "(?m)^$sha256[ \\t]+$basename\\r?$"
         }
     }
 }
