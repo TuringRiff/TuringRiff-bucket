@@ -1,12 +1,12 @@
 {
-    "##": "Exposes 'bin' via env_add_path (like VS Code and Winc's installers) instead of shimming 'bin\\winc.cmd': Scoop's shell shim wraps cmd.exe and breaks the POSIX 'bin/winc' launcher used by WSL (--wsl $WSL_DISTRO_NAME). autoupdate.hash.regex is anchored to the exact SHA256SUMS line ((?m)^$sha256[ \\t]+$basename\\r?$) so another asset's digest can never be matched.",
+    "##": "Exposes 'bin' via env_add_path (like VS Code and Winc's installers) instead of shimming 'bin\\winc.cmd': Scoop's shell shim wraps cmd.exe and breaks the POSIX 'bin/winc' launcher used by WSL (--wsl $WSL_DISTRO_NAME). pre_install seeds '$persist_dir\\data\\config.json' on fresh installs (when neither config.json nor state.json exists) to disable update.autoCheck and telemetry.enabled without overwriting user choices; this also skips Winc's first-run import from %APPDATA%\\winc and %LOCALAPPDATA%\\winc. autoupdate.hash.regex is anchored to the exact SHA256SUMS line ((?m)^$sha256[ \\t]+$basename\\r?$) so another asset's digest can never be matched.",
     "version": "0.4.408",
     "description": "A lighter, faster, more comfortable desktop editor",
     "homepage": "https://winc.si",
     "license": "GPL-3.0-or-later",
     "notes": [
         "The 'bin' directory is added to PATH so 'winc' uses 'bin\\winc.cmd' in cmd/PowerShell and the native POSIX launcher 'bin/winc' in WSL/Git Bash (restart open terminals after install).",
-        "Portable mode is enabled via the persisted 'data' folder under '$persist_dir\\data' (keeps settings, state, backups, crash logs, and cache out of your user profile; on first run it copies existing 'config.json' / 'state.json' from '%APPDATA%\\winc' and '%LOCALAPPDATA%\\winc' without modifying them). Removed by 'scoop uninstall -p winc'.",
+        "Portable mode is enabled via the persisted 'data' folder under '$persist_dir\\data' (keeps settings, state, backups, crash logs, and cache out of your user profile). On a fresh install, 'data\\config.json' is seeded with 'update.autoCheck' and 'telemetry.enabled' set to false (which also skips Winc's first-run copy from '%APPDATA%\\winc' / '%LOCALAPPDATA%\\winc'). Removed by 'scoop uninstall -p winc'.",
         "Winc detects Scoop automatically and prompts you to run 'scoop update winc' instead of self-updating; close Winc before running 'scoop update winc' or 'scoop uninstall winc'."
     ],
     "architecture": {
@@ -19,6 +19,17 @@
             "hash": "71f6deb8b1b798c9a18eb60735adcd6d0d371053b908c6ab2b5e094f928a40eb"
         }
     },
+    "pre_install": [
+        "$dataDir = Join-Path $persist_dir 'data'",
+        "$config = Join-Path $dataDir 'config.json'",
+        "$state = Join-Path $dataDir 'state.json'",
+        "if (-not (Test-Path -LiteralPath $config) -and -not (Test-Path -LiteralPath $state)) {",
+        "    if (-not (Test-Path -LiteralPath $dataDir -PathType Container)) {",
+        "        New-Item -Path $dataDir -ItemType Directory -Force | Out-Null",
+        "    }",
+        "    [System.IO.File]::WriteAllText($config, '{\"update\":{\"autoCheck\":false},\"telemetry\":{\"enabled\":false}}', [System.Text.UTF8Encoding]::new($false))",
+        "}"
+    ],
     "env_add_path": "bin",
     "shortcuts": [
         [
