@@ -1,0 +1,52 @@
+{
+    "##": "No 'persist': 'data': Arke treats a sibling 'data' directory as portable mode and disables 'Open folders in Arke' / Win+E integration (upstream docs/system-changes.md). Matches Koimsurai/scoop-bucket: settings live in %APPDATA%\\Arke and index/logs in %LOCALAPPDATA%\\Arke; pre_uninstall delegates cleanup (service, HKLM COM class, folder handler, saved passwords, jump list, data) to 'arke.exe --uninstall --quiet'. autoupdate.hash.regex is anchored to the exact .sha256 line.",
+    "version": "0.15.2",
+    "description": "A file explorer for Windows that never freezes",
+    "homepage": "https://github.com/Koimsurai/Arke",
+    "license": "AGPL-3.0-only",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Koimsurai/Arke/releases/download/v0.15.2/arke-0.15.2.exe#/arke.exe",
+            "hash": "76e37c4e9deba407470cc51fe8dad23609e622340f9c1f2379cfb150fdb2aa03"
+        },
+        "arm64": {
+            "url": "https://github.com/Koimsurai/Arke/releases/download/v0.15.2/arke-0.15.2-arm64.exe#/arke.exe",
+            "hash": "577bd34571bd21c3ddc859735e8c3a189f9e92cfbe694412ec66d9d012580a91"
+        }
+    },
+    "bin": "arke.exe",
+    "shortcuts": [
+        [
+            "arke.exe",
+            "Arke"
+        ]
+    ],
+    "pre_uninstall": [
+        "if ($cmd -eq 'uninstall' -and (Test-Path -LiteralPath \"$dir\\arke.exe\" -PathType Leaf)) {",
+        "    $arkeArgs = @('--uninstall', '--quiet')",
+        "    $scope = if ($global) { ' --global' } else { '' }",
+        "    $retry = \"scoop uninstall arke$scope\"",
+        "    if ($purge) { $retry += ' --purge' } else { $arkeArgs += '--keep-settings' }",
+        "    $arke = Start-Process -FilePath \"$dir\\arke.exe\" -ArgumentList $arkeArgs -Wait -PassThru",
+        "    if ($null -ne $arke -and $arke.ExitCode -ne 0) {",
+        "        warn 'Arke could not undo everything it set up (for example the search service, if its administrator prompt was declined).'",
+        "        warn \"To finish, run 'scoop install arke$scope', then '$retry' again.\"",
+        "    }",
+        "}"
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Koimsurai/Arke/releases/download/v$version/arke-$version.exe#/arke.exe"
+            },
+            "arm64": {
+                "url": "https://github.com/Koimsurai/Arke/releases/download/v$version/arke-$version-arm64.exe#/arke.exe"
+            }
+        },
+        "hash": {
+            "url": "$url.sha256",
+            "regex": "(?m)^$sha256[ \\t]+$basename\\r?$"
+        }
+    }
+}
