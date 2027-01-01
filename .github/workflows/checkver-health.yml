@@ -41,8 +41,9 @@ jobs:
           # owned by Excavator's detect-outdated job (manifest-outdated label,
           # every 8h) so a broken checkver does not open two separate issues.
           # This daily job owns deep checks detect-outdated cannot run: silent
-          # checkver no-ops, download URL liveness, autoupdate URL templates, and
-          # autoupdate.hash extraction pre-checks.
+          # checkver no-ops, download URL liveness, autoupdate URL templates,
+          # autoupdate.hash extraction pre-checks, and stale GitHub release-filter
+          # checks (to catch upstream asset/tag renames).
           .\bin\checkver-health.ps1 -Dir .\bucket -SummaryPath .\checkver-health-summary.md -IgnoreDrift -IgnoreCheckverErrors
 
       - name: Upload health summary
@@ -76,7 +77,7 @@ jobs:
           }
 
           $intro = if ($healthOutcome -eq 'failure') {
-            'Bucket deep health check failed: silent checkver no-op, dead download URL, broken autoupdate URL template, or failing `autoupdate.hash` extraction.'
+            'Bucket deep health check failed: silent checkver no-op, dead download URL, broken autoupdate URL template, failing `autoupdate.hash` extraction, or stale filtered `checkver.script` (possible upstream asset/tag rename).'
           } else {
             'Checkver health workflow failed before completing the health check (e.g. Scoop setup or checkout failure).'
           }

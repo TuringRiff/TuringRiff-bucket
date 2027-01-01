@@ -524,6 +524,86 @@ Describe 'bin/checkver-health.ps1' {
             $res['https://:::bad-uri'].Status | Should -Be 'invalid-uri'
         }
     }
+
+    Context 'Get-GitHubReleaseFilterTargets and Get-StaleCheckverFinding' {
+        It 'extracts unique GitHub releases API targets from checkver.script and skips non-script manifests' {
+            $scriptManifest = [pscustomobject]@{
+                checkver = [pscustomobject]@{
+                    script = @(
+                        '$uri = ''https://api.github.com/repos/foo/bar/releases?per_page=30'''
+                        'Invoke-RestMethod -Uri ''https://api.github.com/repos/foo/bar/releases?per_page=100'''
+                    )
+                }
+            }
+            $targets = @(Get-GitHubReleaseFilterTargets -Manifest $scriptManifest)
+            $targets.Count | Should -Be 1
+            $targets[0].RepoKey | Should -Be 'foo/bar'
+            $targets[0].ReleasesUrl | Should -Be 'https://api.github.com/repos/foo/bar/releases?per_page=100'
+
+            $simpleManifest = [pscustomobject]@{ checkver = 'github' }
+            @(Get-GitHubReleaseFilterTargets -Manifest $simpleManifest).Count | Should -Be 0
+        }
+
+        It 'flags fast-moving and slow-moving asset renames, ignores drafts/prereleases, and handles missing versions and DateTime values' {
+            $base = [DateTimeOffset]::Parse('2027-01-01T12:00:00Z', [System.Globalization.CultureInfo]::InvariantCulture)
+
+            # Fast rename: 10 newer stable releases over 5 days (plus newer draft and prerelease ignored)
+            $fastReleases = [System.Collections.Generic.List[object]]::new()
+            $fastReleases.Add([pscustomobject]@{ tag_name = '3.7.200'; draft = $true; prerelease = $false; published_at = $base.AddHours(2).ToString('o'); assets = @([pscustomobject]@{ name = 'draft.zip' }) })
+            $fastReleases.Add([pscustomobject]@{ tag_name = '3.7.199'; draft = $false; prerelease = $true; published_at = $base.AddHours(1).ToString('o'); assets = @([pscustomobject]@{ name = 'pre.zip' }) })
+            for ($n = 195; $n -ge 186; $n--) {
+                $fastReleases.Add([pscustomobject]@{
+                        tag_name     = "3.7.$n"
+                        draft        = $false
+                        prerelease   = $false
+                        published_at = $base.AddHours(-12 * (195 - $n)).ToString('o')
+                        assets       = @([pscustomobject]@{ name = 'SumatraPDF-Plus-portable.zip' })
+                    })
+            }
+            $fastReleases.Add([pscustomobject]@{
+                    tag_name     = '3.7.185'
+                    draft        = $false
+                    prerelease   = $false
+                    published_at = $base.AddDays(-5).ToString('o')
+                    assets       = @([pscustomobject]@{ name = 'Sumatra.PDF.Plus.MainProgram+dictionary.zip' })
+                })
+
+            $fastFinding = Get-StaleCheckverFinding -App 'sumatrapdf-plus' -RepoKey 'dengxibo/sumatrapdf-plus' -MatchedVersion '3.7.185' -Releases $fastReleases.ToArray() -ReleaseThreshold 10 -DaysThreshold 14
+            $fastFinding | Should -Not -BeNullOrEmpty
+            $fastFinding.LatestStableTag | Should -Be '3.7.195'
+            $fastFinding.NewerStableCount | Should -Be 10
+            $fastFinding.Reason | Should -Match 'SumatraPDF-Plus-portable\.zip'
+
+            # Up-to-date release (matching latest stable with 'v' prefix) must pass cleanly
+            $upToDate = @(
+                [pscustomobject]@{ tag_name = 'v1.2.3'; draft = $false; prerelease = $false; published_at = $base.UtcDateTime; assets = @([pscustomobject]@{ name = 'app.exe' }) }
+            )
+            Get-StaleCheckverFinding -App 'demo' -RepoKey 'org/demo' -MatchedVersion '1.2.3' -Releases $upToDate | Should -BeNullOrEmpty
+
+            # Single newer release even after 30 days must NOT trigger false positive
+            $singleNewer = @(
+                [pscustomobject]@{ tag_name = 'v1.2.4'; draft = $false; prerelease = $false; published_at = $base.ToString('o'); assets = @([pscustomobject]@{ name = 'renamed.exe' }) },
+                [pscustomobject]@{ tag_name = 'v1.2.3'; draft = $false; prerelease = $false; published_at = $base.AddDays(-30).ToString('o'); assets = @([pscustomobject]@{ name = 'old.exe' }) }
+            )
+            Get-StaleCheckverFinding -App 'demo' -RepoKey 'org/demo' -MatchedVersion '1.2.3' -Releases $singleNewer | Should -BeNullOrEmpty
+
+            # Slow rename: 2 newer stable releases spanning 15 days must trigger (supports PS 7 DateTime objects)
+            $slowRename = @(
+                [pscustomobject]@{ tag_name = 'v2.0.1'; draft = $false; prerelease = $false; published_at = $base.UtcDateTime; assets = @([pscustomobject]@{ name = 'new.zip' }) },
+                [pscustomobject]@{ tag_name = 'v2.0.0'; draft = $false; prerelease = $false; published_at = $base.AddDays(-5).UtcDateTime; assets = @([pscustomobject]@{ name = 'new.zip' }) },
+                [pscustomobject]@{ tag_name = 'v1.9.9'; draft = $false; prerelease = $false; published_at = $base.AddDays(-15).UtcDateTime; assets = @([pscustomobject]@{ name = 'old.zip' }) }
+            )
+            $slowFinding = Get-StaleCheckverFinding -App 'slow' -RepoKey 'org/slow' -MatchedVersion '1.9.9' -Releases $slowRename -ReleaseThreshold 10 -DaysThreshold 14
+            $slowFinding | Should -Not -BeNullOrEmpty
+            $slowFinding.NewerStableCount | Should -Be 2
+            $slowFinding.LagDays | Should -Be 15
+
+            # Missing matched version must trigger immediately
+            $missingFinding = Get-StaleCheckverFinding -App 'gone' -RepoKey 'org/gone' -MatchedVersion '0.1.0' -Releases $slowRename
+            $missingFinding | Should -Not -BeNullOrEmpty
+            $missingFinding.Reason | Should -Match 'not found'
+        }
+    }
 }
 
 Describe 'PowerShell script encoding hygiene' {

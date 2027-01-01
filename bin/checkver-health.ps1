@@ -53,6 +53,19 @@
 .PARAMETER SkipHashChecks
     Skip HTTP dry-run validation of autoupdate.hash extraction rules.
 
+.PARAMETER SkipStaleCheckverChecks
+    Skip GitHub Releases lag detection for checkver.script manifests that filter
+    the releases list (guards against silent asset or tag renames).
+
+.PARAMETER StaleReleaseThreshold
+    Minimum number of newer stable GitHub releases after the matched version
+    before a filtered checkver.script is flagged as suspect stale (default: 10).
+
+.PARAMETER StaleDaysThreshold
+    Minimum day gap between the matched release and the latest stable release
+    (requiring at least 2 newer stable releases) before a filtered
+    checkver.script is flagged as suspect stale (default: 14).
+
 .PARAMETER MaxConcurrency
     Maximum number of concurrent HTTP requests for URL checks (default: 8).
 
@@ -80,6 +93,13 @@ param(
     [Switch] $IgnoreCheckverErrors,
     [Switch] $SkipUrlChecks,
     [Switch] $SkipHashChecks,
+    [Switch] $SkipStaleCheckverChecks,
+
+    [ValidateRange(1, 100)]
+    [int] $StaleReleaseThreshold = 10,
+
+    [ValidateRange(1, 365)]
+    [int] $StaleDaysThreshold = 14,
 
     [ValidateRange(1, 32)]
     [int] $MaxConcurrency = 8
@@ -1044,6 +1064,160 @@ function Get-TextUrlBatch {
     return $results
 }
 
+function Get-GitHubReleaseFilterTargets {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object] $Manifest
+    )
+
+    $targets = [System.Collections.Generic.List[object]]::new()
+    if ($null -eq $Manifest.checkver -or
+        $Manifest.checkver -isnot [System.Management.Automation.PSCustomObject] -or
+        -not ($Manifest.checkver.PSObject.Properties.Name -contains 'script') -or
+        $null -eq $Manifest.checkver.script) {
+        return $targets.ToArray()
+    }
+
+    $scriptText = (@($Manifest.checkver.script) -join "`n")
+    $rxMatches = [regex]::Matches(
+        $scriptText,
+        'https://api\.github\.com/repos/(?<owner>[\w.-]+)/(?<repo>[\w.-]+)/releases(?:\?[^''"\s)]*)?',
+        [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    )
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($match in $rxMatches) {
+        $owner = $match.Groups['owner'].Value
+        $repo = $match.Groups['repo'].Value
+        $key = "$owner/$repo"
+        if ($seen.Add($key)) {
+            $targets.Add([pscustomobject]@{
+                    Owner       = $owner
+                    Repo        = $repo
+                    RepoKey     = $key
+                    ReleasesUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=100"
+                })
+        }
+    }
+
+    return $targets.ToArray()
+}
+
+function ConvertTo-ReleaseDateOffset {
+    param(
+        [AllowNull()]
+        [object] $Value
+    )
+
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [System.DateTimeOffset]) { return $Value }
+    if ($Value -is [System.DateTime]) {
+        $dt = if ($Value.Kind -eq [System.DateTimeKind]::Unspecified) {
+            [System.DateTime]::SpecifyKind($Value, [System.DateTimeKind]::Utc)
+        } else {
+            $Value
+        }
+        return [System.DateTimeOffset]::new($dt)
+    }
+
+    $parsed = [System.DateTimeOffset]::MinValue
+    $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
+    if ([System.DateTimeOffset]::TryParse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) {
+        return $parsed
+    }
+
+    return $null
+}
+
+function Get-StaleCheckverFinding {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $App,
+
+        [Parameter(Mandatory = $true)]
+        [string] $RepoKey,
+
+        [Parameter(Mandatory = $true)]
+        [string] $MatchedVersion,
+
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [object[]] $Releases,
+
+        [int] $ReleaseThreshold = 10,
+
+        [int] $DaysThreshold = 14,
+
+        [int] $MinNewerForDays = 2
+    )
+
+    $stable = @($Releases | Where-Object { $null -ne $_ -and -not $_.draft -and -not $_.prerelease })
+    if ($stable.Count -eq 0) { return $null }
+
+    $latest = $stable[0]
+    $latestTag = [string]$latest.tag_name
+    $latestAssetNames = @($latest.assets | Where-Object { $null -ne $_ -and $_.name } | ForEach-Object { [string]$_.name })
+    $assetPreview = if ($latestAssetNames.Count -gt 6) {
+        (($latestAssetNames | Select-Object -First 6) -join ', ') + ', ...'
+    } elseif ($latestAssetNames.Count -gt 0) {
+        $latestAssetNames -join ', '
+    } else {
+        'none'
+    }
+
+    $matchedIdx = -1
+    for ($i = 0; $i -lt $stable.Count; $i++) {
+        $tag = [string]$stable[$i].tag_name
+        if ($tag -ieq $MatchedVersion -or $tag -ieq "v$MatchedVersion" -or ($tag -replace '^[vV]', '') -ieq $MatchedVersion) {
+            $matchedIdx = $i
+            break
+        }
+    }
+
+    if ($matchedIdx -eq 0) { return $null }
+
+    if ($matchedIdx -lt 0) {
+        return [pscustomobject]@{
+            App              = $App
+            RepoKey          = $RepoKey
+            MatchedVersion   = $MatchedVersion
+            MatchedTag       = ''
+            LatestStableTag  = $latestTag
+            NewerStableCount = $stable.Count
+            LagDays          = $null
+            LatestAssets     = $assetPreview
+            Reason           = "Matched version '$MatchedVersion' was not found in the latest $($Releases.Count) release(s); latest stable is '$latestTag' (assets: $assetPreview)"
+        }
+    }
+
+    $matchedRelease = $stable[$matchedIdx]
+    $matchedTag = [string]$matchedRelease.tag_name
+    $latestDate = ConvertTo-ReleaseDateOffset -Value $latest.published_at
+    $matchedDate = ConvertTo-ReleaseDateOffset -Value $matchedRelease.published_at
+    $lagDays = $null
+    if ($null -ne $latestDate -and $null -ne $matchedDate) {
+        $lagDays = [Math]::Max(0, [int][Math]::Floor(($latestDate - $matchedDate).TotalDays))
+    }
+
+    $hitsReleaseCount = ($matchedIdx -ge $ReleaseThreshold)
+    $hitsDaySpan = ($matchedIdx -ge $MinNewerForDays -and $null -ne $lagDays -and $lagDays -ge $DaysThreshold)
+    if (-not $hitsReleaseCount -and -not $hitsDaySpan) {
+        return $null
+    }
+
+    $dayText = if ($null -ne $lagDays) { " over $lagDays day(s)" } else { '' }
+    return [pscustomobject]@{
+        App              = $App
+        RepoKey          = $RepoKey
+        MatchedVersion   = $MatchedVersion
+        MatchedTag       = $matchedTag
+        LatestStableTag  = $latestTag
+        NewerStableCount = $matchedIdx
+        LagDays          = $lagDays
+        LatestAssets     = $assetPreview
+        Reason           = "$matchedIdx newer stable release(s)$dayText since '$matchedTag' (latest stable: '$latestTag', assets: $assetPreview)"
+    }
+}
+
 if ($MyInvocation.InvocationName -ne '.') {
     # Do NOT enable Set-StrictMode here: Scoop's checkver probes optional
     # config properties; under StrictMode that becomes a terminating error.
@@ -1097,11 +1271,18 @@ if ($MyInvocation.InvocationName -ne '.') {
     $urlFailures = [System.Collections.Generic.List[object]]::new()
     $autoupdateFailures = [System.Collections.Generic.List[object]]::new()
     $hashFailures = [System.Collections.Generic.List[object]]::new()
+    $staleFailures = [System.Collections.Generic.List[object]]::new()
     $urlChecked = 0
     $autoupdateChecked = 0
     $autoupdateSkipped = 0
     $hashChecked = 0
     $hashSkipped = 0
+    $staleChecked = 0
+    $staleSkipped = 0
+    $outdatedByApp = @{}
+    foreach ($item in $outdated) {
+        $outdatedByApp[$item.App] = $item.DetectedVersion
+    }
 
     $httpClient = New-HealthHttpClient -TimeoutSeconds 20
     try {
@@ -1109,11 +1290,6 @@ if ($MyInvocation.InvocationName -ne '.') {
         #    Always record every per-manifest job for accurate counts and per-app failure
         #    attribution, while using $testedUrls ONLY to deduplicate HTTP probes by clean URL.
         if (-not $SkipUrlChecks) {
-            $outdatedByApp = @{}
-            foreach ($item in $outdated) {
-                $outdatedByApp[$item.App] = $item.DetectedVersion
-            }
-
             $testedUrls = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
             $currentJobs = [System.Collections.Generic.List[object]]::new()
             $autoupdateJobs = [System.Collections.Generic.List[object]]::new()
@@ -1271,6 +1447,73 @@ if ($MyInvocation.InvocationName -ne '.') {
                 }
             }
         }
+
+        # 3. Stale checkver.script detection for filtered GitHub Releases scripts.
+        #    Guards against upstream asset/tag renames that leave checkver silently
+        #    matching an older release that still exists in the release list.
+        if (-not $SkipStaleCheckverChecks) {
+            $ghToken = if ($env:SCOOP_GH_TOKEN) { $env:SCOOP_GH_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { '' }
+            $staleJobs = [System.Collections.Generic.List[object]]::new()
+            $staleSourceUrls = [System.Collections.Generic.List[string]]::new()
+
+            foreach ($file in $manifests) {
+                $m = $parsedManifests[$file.BaseName]
+                if ($null -eq $m) { continue }
+                $matchedVersion = if ($outdatedByApp.ContainsKey($file.BaseName)) {
+                    [string]$outdatedByApp[$file.BaseName]
+                } else {
+                    [string]$m.version
+                }
+                if ([string]::IsNullOrWhiteSpace($matchedVersion)) { continue }
+
+                foreach ($target in (Get-GitHubReleaseFilterTargets -Manifest $m)) {
+                    $staleJobs.Add([pscustomobject]@{
+                            App            = $file.BaseName
+                            RepoKey        = $target.RepoKey
+                            ReleasesUrl    = $target.ReleasesUrl
+                            MatchedVersion = $matchedVersion
+                        })
+                    $staleSourceUrls.Add($target.ReleasesUrl)
+                }
+            }
+
+            $staleChecked = $staleJobs.Count
+            if ($staleChecked -gt 0) {
+                Write-Host "Checking $staleChecked filtered GitHub checkver.script target(s) for possible asset/tag renames..." -ForegroundColor Cyan
+                $fetchedReleases = Get-TextUrlBatch -Urls $staleSourceUrls.ToArray() -MaxConcurrency $MaxConcurrency -TimeoutSeconds 20 -GitHubToken $ghToken
+
+                foreach ($job in $staleJobs) {
+                    $resp = $fetchedReleases[$job.ReleasesUrl]
+                    if ($null -eq $resp -or -not $resp.Ok) {
+                        $detailText = if ($null -ne $resp) { $resp.Detail } else { 'No response recorded' }
+                        Write-Warning "Skipping stale checkver check for '$($job.App)' ($($job.RepoKey)): $detailText"
+                        $staleSkipped++
+                        continue
+                    }
+
+                    $releases = $null
+                    try {
+                        $rawReleases = ConvertFrom-Json -InputObject $resp.Content -ErrorAction Stop
+                        $releases = if ($null -eq $rawReleases) {
+                            @()
+                        } elseif ($rawReleases -is [System.Array]) {
+                            $rawReleases
+                        } else {
+                            @($rawReleases)
+                        }
+                    } catch {
+                        Write-Warning "Skipping stale checkver check for '$($job.App)' ($($job.RepoKey)): invalid JSON ($($_.Exception.Message))"
+                        $staleSkipped++
+                        continue
+                    }
+
+                    $finding = Get-StaleCheckverFinding -App $job.App -RepoKey $job.RepoKey -MatchedVersion $job.MatchedVersion -Releases $releases -ReleaseThreshold $StaleReleaseThreshold -DaysThreshold $StaleDaysThreshold
+                    if ($null -ne $finding) {
+                        $staleFailures.Add($finding)
+                    }
+                }
+            }
+        }
     } finally {
         $httpClient.Dispose()
     }
@@ -1291,6 +1534,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     [void]$sb.AppendLine("- Current URLs checked: $urlChecked (failures: $($urlFailures.Count))")
     [void]$sb.AppendLine("- Autoupdate templates checked: $autoupdateChecked (failures: $($autoupdateFailures.Count), skipped: $autoupdateSkipped)")
     [void]$sb.AppendLine("- Autoupdate hash rules checked: $hashChecked (failures: $($hashFailures.Count), skipped: $hashSkipped)")
+    [void]$sb.AppendLine("- Filtered GitHub checkver scripts checked: $staleChecked (suspect stale: $($staleFailures.Count), skipped: $staleSkipped)")
     [void]$sb.AppendLine('')
 
     $hasAnyFinding = (
@@ -1298,7 +1542,8 @@ if ($MyInvocation.InvocationName -ne '.') {
         $outdated.Count -gt 0 -or
         $urlFailures.Count -gt 0 -or
         $autoupdateFailures.Count -gt 0 -or
-        $hashFailures.Count -gt 0
+        $hashFailures.Count -gt 0 -or
+        $staleFailures.Count -gt 0
     )
 
     if (-not $hasAnyFinding) {
@@ -1364,6 +1609,14 @@ if ($MyInvocation.InvocationName -ne '.') {
             }
             [void]$sb.AppendLine('')
         }
+        if ($staleFailures.Count -gt 0) {
+            [void]$sb.AppendLine('### Possible stale checkver.script filters (asset/tag rename)')
+            [void]$sb.AppendLine('')
+            foreach ($f in $staleFailures) {
+                [void]$sb.AppendLine("- $($f.App) ($($f.RepoKey)): $($f.Reason)")
+            }
+            [void]$sb.AppendLine('')
+        }
         [void]$sb.AppendLine('Typical causes: upstream changed its release tag/asset format, checkver regex no longer matches, autoupdate URL template is stale, or checksum file format changed.')
     }
 
@@ -1413,6 +1666,9 @@ if ($MyInvocation.InvocationName -ne '.') {
     foreach ($f in ($hashFailures | Sort-Object App, Arch, HashUrl)) {
         $fpParts.Add("hash:$($f.App):$($f.Arch):$($f.HashUrl)")
     }
+    foreach ($f in ($staleFailures | Sort-Object App, RepoKey, LatestStableTag)) {
+        $fpParts.Add("stale:$($f.App):$($f.MatchedVersion)->$($f.LatestStableTag)")
+    }
     $fingerprint = ($fpParts | Select-Object -Unique) -join '|'
 
     Write-GitHubOutput -Values ([ordered]@{
@@ -1427,6 +1683,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             url_failed_count        = $urlFailures.Count
             autoupdate_failed_count = $autoupdateFailures.Count
             hash_failed_count       = $hashFailures.Count
+            stale_checkver_count    = $staleFailures.Count
             manifest_count          = $expected.Count
             output_count            = $reported.Count
             fingerprint             = $fingerprint
@@ -1442,6 +1699,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $urlFailures.Count -gt 0 -or
         $autoupdateFailures.Count -gt 0 -or
         $hashFailures.Count -gt 0 -or
+        $staleFailures.Count -gt 0 -or
         ($checkverErrors.Count -gt 0 -and -not $IgnoreCheckverErrors) -or
         ($outdated.Count -gt 0 -and -not $IgnoreDrift)
     )
