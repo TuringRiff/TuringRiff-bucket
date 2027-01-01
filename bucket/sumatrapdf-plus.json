@@ -1,18 +1,20 @@
 {
-    "##": "Upstream publishes the full package (fonts + offline dictionary) only in some releases; the versions in between ship just the main EXE. checkver therefore cannot use releases/latest, and a plain api.github.com url would be anonymous and rate limited, so it queries the release list with a token and reports the newest release that actually contains the full archive. per_page must stay at 100 - the gap between full packages has already been 43 releases (3.7.43 -> 3.7.87). Like every checkver.script, it must return rather than throw: an uncaught throw aborts the bucket-wide checkver run. autoupdate.hash queries releases/tags/$version by literal asset.name rather than relying on Scoop's built-in github mode: built-in mode only scans the top 30 releases and compares browser_download_url case-sensitively (where '+' is encoded as '%2B'), and an older dict release omitted SHA256SUMS.txt.",
-    "version": "3.7.185",
-    "description": "Unofficial fork of SumatraPDF, a document reader (PDF, EPUB, MOBI, and more) with improvements for Chinese ebooks, offline lookup, themes, and smart PDF dark mode",
+    "##": "Upstream renamed the portable complete package (exe + fonts + offline dictionary + OCR + OpenCC + TTS runtime) from 'Sumatra.PDF.Plus.MainProgram+dictionary.zip' to 'SumatraPDF-Plus-portable.zip' in 3.7.186. Because upstream previously shipped 40+ EXE-only releases in a row and also publishes prereleases, checkver.script queries releases?per_page=100 with a token and reports the newest stable release containing the portable zip; it returns rather than throwing so a transient failure cannot abort a bucket-wide checkver run. autoupdate.hash queries releases/tags/$version by $basename because Scoop's built-in github mode only scans the top 30 releases and SHA256SUMS.txt is not always published (omitted in 3.7.197). The extracted EXE is kept as SumatraPDF.exe to preserve existing Windows file associations, while the CLI shim is aliased to sumatrapdf-plus to avoid colliding with extras/sumatrapdf.",
+    "version": "3.7.198",
+    "description": "Unofficial fork of SumatraPDF, a document reader (PDF, EPUB, MOBI, and more) with improvements for Chinese ebooks, OCR, TTS, offline lookup, themes, and smart PDF dark mode",
     "homepage": "https://github.com/dengxibo/sumatrapdf-plus",
-    "license": "GPL-3.0-only OR BSD-2-Clause",
+    "license": "GPL-3.0-only",
     "notes": [
-        "Full package includes fonts and offline dictionary for double-click word lookup.",
-        "Settings and document history ('SumatraPDF-settings.txt') and cache ('sumatrapdfcache') are persisted across updates; close SumatraPDF before updating or uninstalling.",
-        "This is a community fork of SumatraPDF (GPLv3), not an official release from sumatrapdfreader.org."
+        "Portable complete package includes fonts, slim offline dictionary, OCR models, OpenCC data, and Win10 TTS runtime.",
+        "The CLI shim is named 'sumatrapdf-plus' to avoid colliding with extras/sumatrapdf; the executable stays 'SumatraPDF.exe' to preserve existing file associations.",
+        "Settings and document history ('SumatraPDF-settings.txt') and cache ('sumatrapdfcache') are persisted across updates; close SumatraPDF (and Explorer preview pane if enabled) before updating or uninstalling.",
+        "If you enabled Windows Explorer previews or thumbnails ('PdfPreview.dll'), re-register them in SumatraPDF after updating.",
+        "This is a community fork of SumatraPDF (GPL-3.0-only), not an official release from sumatrapdfreader.org."
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.185/Sumatra.PDF.Plus.MainProgram+dictionary.zip",
-            "hash": "77e274548fd6b9650ca2daf6a1b4fc7083fb07fb4a2b37aae0334fd9e5388d78"
+            "url": "https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.198/SumatraPDF-Plus-portable.zip",
+            "hash": "f61c64595c1d463f6db377229cafaadbd7bffb022c3469f3cd2469eda01ba6c6"
         }
     },
     "pre_install": [
@@ -39,7 +41,12 @@
         "    Rename-Item -LiteralPath $candidates[0].FullName -NewName 'SumatraPDF.exe'",
         "}"
     ],
-    "bin": "SumatraPDF.exe",
+    "bin": [
+        [
+            "SumatraPDF.exe",
+            "sumatrapdf-plus"
+        ]
+    ],
     "shortcuts": [
         [
             "SumatraPDF.exe",
@@ -56,21 +63,21 @@
             "$token = if (Get-Command Get-GitHubToken -ErrorAction SilentlyContinue) { Get-GitHubToken }",
             "if ($token) { $headers['Authorization'] = \"Bearer $token\" }",
             "$releases = try { Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/dengxibo/sumatrapdf-plus/releases?per_page=100' } catch { return }",
-            "$release = $releases | Where-Object { -not $_.draft -and -not $_.prerelease -and ($_.assets.name -contains 'Sumatra.PDF.Plus.MainProgram+dictionary.zip') } | Select-Object -First 1",
+            "$release = $releases | Where-Object { -not $_.draft -and -not $_.prerelease -and ($_.assets.name -contains 'SumatraPDF-Plus-portable.zip') } | Select-Object -First 1",
             "if (-not $release) { return }",
             "Write-Output $release.tag_name"
         ],
-        "regex": "([\\d.]+)"
+        "regex": "^([\\d.]+)$"
     },
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/dengxibo/sumatrapdf-plus/releases/download/$version/Sumatra.PDF.Plus.MainProgram+dictionary.zip"
+                "url": "https://github.com/dengxibo/sumatrapdf-plus/releases/download/$version/SumatraPDF-Plus-portable.zip"
             }
         },
         "hash": {
             "url": "https://api.github.com/repos/dengxibo/sumatrapdf-plus/releases/tags/$version",
-            "jsonpath": "$.assets[?(@.name=='Sumatra.PDF.Plus.MainProgram+dictionary.zip')].digest"
+            "jsonpath": "$.assets[?(@.name=='$basename')].digest"
         }
     }
 }
