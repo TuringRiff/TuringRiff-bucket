@@ -1,5 +1,5 @@
 {
-    "version": "27.01.02",
+    "version": "27.01.03",
     "description": "Lightweight Windows system cleaning tool built with .NET Framework 4.8 and WinForms",
     "homepage": "https://github.com/builtbybel/FluentCleaner",
     "license": {
@@ -9,8 +9,8 @@
     "notes": "FluentCleaner Classic needs .NET Framework 4.8 (built into Windows 10 1903+ and Windows 11). Settings, the 'Custom' cleaners folder and Winapp3.ini are kept in the app folder and survive updates. Silent cleanup: 'FluentCleaner.Classic.exe /AUTO' (log: %APPDATA%\\FluentCleaner\\auto.log).",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/builtbybel/FluentCleaner/releases/download/27.01.02/FluentCleaner-Classic-net48.zip",
-            "hash": "27944038fa293a9e21d357d41890ec482bab819e569d5a171bd0285123a082d1"
+            "url": "https://github.com/builtbybel/FluentCleaner/releases/download/27.01.03/FluentCleaner-Classic-net48.zip",
+            "hash": "272d2e88808f8f792ea24e2adb0ce4ea36632baebae0561330522bdbfbbcfecc"
         }
     },
     "extract_dir": "FluentCleaner-Classic-net48",
