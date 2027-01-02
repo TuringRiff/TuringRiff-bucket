@@ -1,6 +1,6 @@
 {
     "##": "Uses the official portable ZIP ('extract_dir': 'Lindo') instead of extracting the NSIS installer: the bundled 'portable.txt' activates LinDo's built-in portable mode ('data' directory, including 'webview2-forum') and keeps the in-app updater in PortableZip mode instead of launching installers. autoupdate.hash.regex is anchored to the exact SHA256SUMS.txt line ((?m)^$sha256[ \\t]+$basename\\r?$).",
-    "version": "1.2.7",
+    "version": "1.2.8",
     "description": "LINUX DO 开源第三方桌面客户端（Tauri 2 + Rust + React），支持内置 ECH 直连与消息实时推送",
     "homepage": "https://github.com/lucaslus/LinDo",
     "license": "GPL-3.0-only",
@@ -9,12 +9,12 @@
     },
     "architecture": {
         "64bit": {
-            "url": "https://github.com/lucaslus/LinDo/releases/download/v1.2.7/Lindo-1.2.7-windows-x64-portable.zip",
-            "hash": "79a635844dd92fb87a933257f1c8cf9b67f545b3ef36a1e0590f78b379159594"
+            "url": "https://github.com/lucaslus/LinDo/releases/download/v1.2.8/Lindo-1.2.8-windows-x64-portable.zip",
+            "hash": "e9f62fc6d2cbeb413460e3afe4ac5d4ce83e5e02264139bce3215bda29d2d7f9"
         },
         "arm64": {
-            "url": "https://github.com/lucaslus/LinDo/releases/download/v1.2.7/Lindo-1.2.7-windows-arm64-portable.zip",
-            "hash": "6a855d5ad485eac869cb3ce5170d1dfeed0e9a17a2d5e9804499a4e9b226f60c"
+            "url": "https://github.com/lucaslus/LinDo/releases/download/v1.2.8/Lindo-1.2.8-windows-arm64-portable.zip",
+            "hash": "773145a05f9e7670b0576fe6fd455d7dfe59a8cc24bec02ec23bac5bc2f97d6a"
         }
     },
     "extract_dir": "Lindo",
