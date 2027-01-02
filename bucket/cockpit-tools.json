@@ -5,7 +5,7 @@
     "license": "CC-BY-NC-SA-4.0",
     "notes": [
         "Requires the Microsoft Edge WebView2 Runtime ('scoop install extras/webview2').",
-        "Cockpit Tools is NOT portable: accounts and core settings default to '%USERPROFILE%\\.cockpit_tools' (legacy '%USERPROFILE%\\.antigravity_cockpit'), managed instances to '%APPDATA%\\.cockpit_tools' (legacy '%APPDATA%\\.antigravity_cockpit'), and WebView2 state to '%APPDATA%\\com.jlcodes.cockpit-tools' and '%LOCALAPPDATA%\\com.jlcodes.cockpit-tools'.",
+        "Even the upstream '-portable.zip' keeps user data in the Windows profile: accounts and core settings default to '%USERPROFILE%\\.cockpit_tools' (legacy '%USERPROFILE%\\.antigravity_cockpit'), managed instances to '%APPDATA%\\.cockpit_tools' (legacy '%APPDATA%\\.antigravity_cockpit'), and WebView2 state to '%APPDATA%\\com.jlcodes.cockpit-tools' and '%LOCALAPPDATA%\\com.jlcodes.cockpit-tools'.",
         "Close Cockpit Tools before updating or uninstalling, and disable in-app background updates so Scoop manages upgrades; run 'scoop uninstall --purge cockpit-tools' to remove the default data directories above."
     ],
     "suggest": {
@@ -13,11 +13,11 @@
     },
     "architecture": {
         "64bit": {
-            "url": "https://github.com/jlcodes99/cockpit-tools/releases/download/v1.7.2/Cockpit.Tools_1.7.2_x64_en-US.msi",
-            "hash": "1a659a84cc0d2e3366cbe5971e3faa395d502e3faa41f3044d6f1f0cffdb77e9"
+            "url": "https://github.com/jlcodes99/cockpit-tools/releases/download/v1.7.2/Cockpit.Tools_1.7.2_x64-portable.zip",
+            "hash": "ef3f2ec25163f4f2542661154dd416a1e947b0ea8cabab833e69c211b46e448c"
         }
     },
-    "extract_dir": "PFiles\\Cockpit Tools",
+    "extract_dir": "Cockpit.Tools_1.7.2_x64-portable",
     "shortcuts": [
         [
             "cockpit-tools.exe",
@@ -26,24 +26,21 @@
     ],
     "post_uninstall": [
         "if ($cmd -eq 'uninstall') {",
-        "    $appRoot = \"*$([WildcardPattern]::Escape((Split-Path $dir)))\\*\"",
+        "    $appPrefix = (Split-Path -Path $dir -Parent).TrimEnd('\\') + '\\'",
         "    foreach ($scheme in 'cockpit-tools', 'cockpittools', 'zcode') {",
         "        $key = \"HKCU:\\Software\\Classes\\$scheme\"",
         "        $command = (Get-ItemProperty -LiteralPath \"$key\\shell\\open\\command\" -ErrorAction Ignore).'(default)'",
-        "        if ($command -like $appRoot) {",
+        "        if ($command -is [string] -and $command.Trim().TrimStart('\"').StartsWith($appPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {",
         "            Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Ignore",
         "        }",
         "    }",
         "    if ($purge) {",
-        "        foreach ($link in \"$env:USERPROFILE\\.cockpit_tools\", \"$env:APPDATA\\.cockpit_tools\") {",
-        "            $item = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue",
-        "            if ($null -ne $item -and $item.PSIsContainer -and ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {",
-        "                try { $item.Delete() } catch { }",
-        "            }",
-        "        }",
         "        foreach ($target in \"$env:USERPROFILE\\.cockpit_tools\", \"$env:USERPROFILE\\.antigravity_cockpit\", \"$env:USERPROFILE\\.cockpit_tools-data-root.json\", \"$env:APPDATA\\.cockpit_tools\", \"$env:APPDATA\\.antigravity_cockpit\", \"$env:APPDATA\\com.jlcodes.cockpit-tools\", \"$env:LOCALAPPDATA\\com.jlcodes.cockpit-tools\") {",
-        "            if (Test-Path -LiteralPath $target) {",
-        "                Remove-Item -LiteralPath $target -Force -Recurse -ErrorAction SilentlyContinue",
+        "            $item = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue",
+        "            if ($null -ne $item) {",
+        "                if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { $item.Delete() }",
+        "                elseif ($item.PSIsContainer) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue }",
+        "                else { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }",
         "            }",
         "        }",
         "    }",
@@ -53,9 +50,10 @@
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/jlcodes99/cockpit-tools/releases/download/v$version/Cockpit.Tools_$version_x64_en-US.msi"
+                "url": "https://github.com/jlcodes99/cockpit-tools/releases/download/v$version/Cockpit.Tools_$version_x64-portable.zip"
             }
         },
+        "extract_dir": "Cockpit.Tools_$version_x64-portable",
         "hash": {
             "url": "$baseurl/SHA256SUMS.txt",
             "regex": "(?m)^$sha256[ \\t]+$basename\\r?$"
